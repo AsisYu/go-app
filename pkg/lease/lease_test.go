@@ -95,11 +95,20 @@ func TestExpiry(t *testing.T) {
 
 	signed, _ := s.Issue(Grant{NotAfter: issued.Unix() + 900}, issued)
 
-	if _, err := v.Verify(signed, Expect{}, issued.Add(901*time.Second)); err != ErrExpired {
+	// 默认 Skew=30s，超出 NotAfter+30s 才算过期
+	if _, err := v.Verify(signed, Expect{}, issued.Add(931*time.Second)); err != ErrExpired {
 		t.Fatalf("expected ErrExpired, got %v", err)
 	}
 	if _, err := v.Verify(signed, Expect{}, issued.Add(890*time.Second)); err != nil {
 		t.Fatalf("should still be valid: %v", err)
+	}
+	// 容差窗口内仍接受
+	if _, err := v.Verify(signed, Expect{}, issued.Add(920*time.Second)); err != nil {
+		t.Fatalf("within skew window should pass: %v", err)
+	}
+	// 零容差下立即过期
+	if _, err := v.Verify(signed, Expect{Skew: 1}, issued.Add(902*time.Second)); err != ErrExpired {
+		t.Fatalf("zero-skew should expire, got %v", err)
 	}
 }
 

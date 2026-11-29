@@ -54,8 +54,13 @@ func (p *Pair) Private() []byte {
 }
 
 // DeriveSession 用本端私钥与对端公钥算出会话密钥。
-// ctx 用于域分离：不同用途（请求/响应/心跳）必须传不同 ctx。
-func (p *Pair) DeriveSession(peerPub []byte, ctx string) ([]byte, error) {
+//
+// salt 必须由双方协商一致（例如来自握手消息或租约字段），否则两端
+// 派生出的密钥不同。若双方无需盐，传 nil 即可（此时仅依赖 ECDH 共享秘密
+// 与 ctx 做域分离）。
+//
+// ctx 用于用途分离：请求/响应/心跳等必须传不同 ctx。
+func (p *Pair) DeriveSession(peerPub, salt []byte, ctx string) ([]byte, error) {
 	if len(peerPub) != PubKeyLen {
 		return nil, ErrBadKey
 	}
@@ -67,11 +72,6 @@ func (p *Pair) DeriveSession(peerPub []byte, ctx string) ([]byte, error) {
 	var zero [32]byte
 	if string(shared) == string(zero[:]) {
 		return nil, ErrAllZeroKey
-	}
-
-	salt := make([]byte, 32)
-	if _, err := io.ReadFull(rand.Reader, salt); err != nil {
-		return nil, err
 	}
 	return expand(shared, salt, []byte(ctx)), nil
 }

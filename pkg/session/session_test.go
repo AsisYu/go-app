@@ -15,11 +15,12 @@ func TestSharedSecretMatches(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ka, err := a.DeriveSession(b.Public[:], "ctx-1")
+	salt := []byte("shared-handshake-salt")
+	ka, err := a.DeriveSession(b.Public[:], salt, "ctx-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	kb, err := b.DeriveSession(a.Public[:], "ctx-1")
+	kb, err := b.DeriveSession(a.Public[:], salt, "ctx-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,8 +36,9 @@ func TestContextSeparation(t *testing.T) {
 	a, _ := NewEphemeralPair()
 	b, _ := NewEphemeralPair()
 
-	k1, _ := a.DeriveSession(b.Public[:], "request")
-	k2, _ := a.DeriveSession(b.Public[:], "response")
+	salt := []byte("s")
+	k1, _ := a.DeriveSession(b.Public[:], salt, "request")
+	k2, _ := a.DeriveSession(b.Public[:], salt, "response")
 	if bytes.Equal(k1, k2) {
 		t.Fatal("different contexts must yield different keys")
 	}
@@ -59,7 +61,7 @@ func TestEphemeralUniqueness(t *testing.T) {
 
 func TestBadPeerKeyRejected(t *testing.T) {
 	a, _ := NewEphemeralPair()
-	if _, err := a.DeriveSession(make([]byte, 16), "x"); err != ErrBadKey {
+	if _, err := a.DeriveSession(make([]byte, 16), nil, "x"); err != ErrBadKey {
 		t.Fatalf("short peer key must be rejected, got %v", err)
 	}
 }
@@ -67,7 +69,7 @@ func TestBadPeerKeyRejected(t *testing.T) {
 func TestLowOrderPointRejected(t *testing.T) {
 	a, _ := NewEphemeralPair()
 	// 全零公钥是低阶点，X25519 结果为零，必须拒绝
-	if _, err := a.DeriveSession(make([]byte, 32), "x"); err == nil {
+	if _, err := a.DeriveSession(make([]byte, 32), nil, "x"); err == nil {
 		t.Fatal("low-order point must be rejected")
 	}
 }

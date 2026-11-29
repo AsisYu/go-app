@@ -83,7 +83,7 @@ func main() {
 		log.Fatal(err)
 	}
 	sessKey, err := session.DeriveSessionDeterministic(pair.Private(), srvPubRaw,
-		[]byte("nvjs-session-v1"), "request")
+		[]byte("nvjs-session-v1"), "request") // 与服务端约定的固定盐
 	if err != nil {
 		log.Fatal(err)
 	}
