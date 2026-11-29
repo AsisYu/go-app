@@ -17,7 +17,11 @@
 
 | 文档 | 内容 |
 |---|---|
+| [reverse/VERIFY.md](reverse/VERIFY.md) | **验证报告**：用真实游戏客户端验证三层结论 |
 | [reverse/PLAYBOOK.md](reverse/PLAYBOOK.md) | **完整复盘**：密钥获取 → 信封解密 → 混淆还原 → 功能复刻 |
+| [reverse/verify.js](reverse/verify.js) | Frida 验证脚本（拿去游戏里跑） |
+| [reverse/real_signatures.json](reverse/real_signatures.json) | 672 个真实函数签名（含完整参数类型） |
+| [reverse/symbols_complete.json](reverse/symbols_complete.json) | 修复后的完整符号（54 个，非之前的 310 个碎片） |
 | [reverse/symbols.md](reverse/symbols.md) | **310 个游戏引擎符号**，按功能分类 |
 | [reverse/offsets.md](reverse/offsets.md) | 173 个偏移常量（已求值） |
 | [reverse/game_symbols.json](reverse/game_symbols.json) | 符号原始数据 |

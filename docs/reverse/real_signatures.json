@@ -1,0 +1,4706 @@
+[
+ {
+  "class": "AppEngine",
+  "method": "Init",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "AppEngine_Init"
+ },
+ {
+  "class": "AppEngine",
+  "method": "InitAndLoadPreRes",
+  "ret": "void",
+  "args": "void",
+  "symbol": "AppEngine_InitAndLoadPreRes"
+ },
+ {
+  "class": "StoreHelper",
+  "method": "onPayResult",
+  "ret": "void",
+  "args": "struct rail::rail_event::RailInGameStorePurchaseResult *",
+  "symbol": "StoreHelper_onPayResult"
+ },
+ {
+  "class": "StoreHelper",
+  "method": "onPayWndClose",
+  "ret": "void",
+  "args": "struct rail::rail_event::RailInGameStorePurchasePayWindowClosed *",
+  "symbol": "StoreHelper_onPayWndClose"
+ },
+ {
+  "class": "Client",
+  "method": "connect",
+  "ret": "void",
+  "args": "class Address,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "Client_connect"
+ },
+ {
+  "class": "Client",
+  "method": "processBlockData",
+  "ret": "void",
+  "args": "void",
+  "symbol": "Client_processBlockData"
+ },
+ {
+  "class": "Client",
+  "method": "addUpdateMeshTaskForNode",
+  "ret": "void",
+  "args": "class irr::core::vector3d<short>,bool,bool",
+  "symbol": "Client_addUpdateMeshTaskForNode"
+ },
+ {
+  "class": "Client",
+  "method": "afterContentReceived",
+  "ret": "void",
+  "args": "class irr::IrrlichtDevice *",
+  "symbol": "Client_afterContentReceived"
+ },
+ {
+  "class": "Client",
+  "method": "afterContentReceivedWhenSwitchWorld",
+  "ret": "void",
+  "args": "class irr::IrrlichtDevice *",
+  "symbol": "Client_afterContentReceivedWhenSwitchWorld"
+ },
+ {
+  "class": "Client",
+  "method": "makeScreenshot",
+  "ret": "bool",
+  "args": "class irr::IrrlichtDevice *,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "Client_makeScreenshot"
+ },
+ {
+  "class": "Client",
+  "method": "allocateUnknownNodeId",
+  "ret": "unsigned short",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "Client_allocateUnknownNodeId"
+ },
+ {
+  "class": "Client",
+  "method": "doVillageOpenQuery",
+  "ret": "void",
+  "args": "class s2c_village &",
+  "symbol": "Client_doVillageOpenQuery"
+ },
+ {
+  "class": "Client",
+  "method": "doVillageInvite",
+  "ret": "void",
+  "args": "class s2c_village &",
+  "symbol": "Client_doVillageInvite"
+ },
+ {
+  "class": "ClientMap",
+  "method": "renderMap",
+  "ret": "void",
+  "args": "class irr::video::IVideoDriver *,int",
+  "symbol": "ClientMap_renderMap"
+ },
+ {
+  "class": "MapblockMeshGenerator",
+  "method": "errorUnknownDrawtype",
+  "ret": "void",
+  "args": "void",
+  "symbol": "MapblockMeshGenerator_errorUnknownDrawtype"
+ },
+ {
+  "class": "OpenALSoundManager",
+  "method": "playSound",
+  "ret": "int",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,bool,float,enum Compatible",
+  "symbol": "OpenALSoundManager_playSound"
+ },
+ {
+  "class": "OpenALSoundManager",
+  "method": "playSoundAt",
+  "ret": "int",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,bool,float,class irr::core::vector3d<float>,enum Compatible,float,float,float",
+  "symbol": "OpenALSoundManager_playSoundAt"
+ },
+ {
+  "class": "RolePreview",
+  "method": "updateFashionEffects",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RolePreview_updateFashionEffects"
+ },
+ {
+  "class": "DeviceEngine",
+  "method": "CreateDevice",
+  "ret": "bool",
+  "args": "int",
+  "symbol": "DeviceEngine_CreateDevice"
+ },
+ {
+  "class": "DeviceEngine",
+  "method": "PrintDeviceInfo",
+  "ret": "void",
+  "args": "void",
+  "symbol": "DeviceEngine_PrintDeviceInfo"
+ },
+ {
+  "class": "DeviceEngine",
+  "method": "PrintVideoModes",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "DeviceEngine_PrintVideoModes"
+ },
+ {
+  "class": "MapMeshCollector",
+  "method": "Apend",
+  "ret": "class MapMeshbuffer *",
+  "args": "const class MapMaterial &,const struct irr::video::S3DVertex *,unsigned int",
+  "symbol": "MapMeshCollector_Apend"
+ },
+ {
+  "class": "MapBlockObject_AnimatedMesh",
+  "method": "Load",
+  "ret": "void",
+  "args": "void",
+  "symbol": "MapBlockObject_AnimatedMesh_Load"
+ },
+ {
+  "class": "MatchFishRankParser",
+  "method": "RequestImp",
+  "ret": "void",
+  "args": "void *",
+  "symbol": "MatchFishRankParser_RequestImp"
+ },
+ {
+  "class": "HttpDownloader",
+  "method": "dumpHeader",
+  "ret": "void",
+  "args": "struct evkeyvalq *",
+  "symbol": "HttpDownloader_dumpHeader"
+ },
+ {
+  "class": "HttpDownloader",
+  "method": "dumpUri",
+  "ret": "void",
+  "args": "void",
+  "symbol": "HttpDownloader_dumpUri"
+ },
+ {
+  "class": "HttpRequest",
+  "method": "doHttpWork",
+  "ret": "void",
+  "args": "void",
+  "symbol": "HttpRequest_doHttpWork"
+ },
+ {
+  "class": "HttpRequest",
+  "method": "doHttpsWork",
+  "ret": "void",
+  "args": "void",
+  "symbol": "HttpRequest_doHttpsWork"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleArena",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleArena"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleCommonAction",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleCommonAction"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleFlyBossState",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleFlyBossState"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleGameSns",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleGameSns"
+ },
+ {
+  "class": "TCPThread",
+  "method": "recvMessageFromServer",
+  "ret": "void",
+  "args": "void",
+  "symbol": "TCPThread_recvMessageFromServer"
+ },
+ {
+  "class": "TCPThread",
+  "method": "sendMessageToServer",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "TCPThread_sendMessageToServer"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleReputationShop",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleReputationShop"
+ },
+ {
+  "class": "TCPThread",
+  "method": "parseMessages",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "TCPThread_parseMessages"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "onParseError",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_onParseError"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "SendInteract",
+  "ret": "void",
+  "args": "int,const struct PointedThing &,unsigned int",
+  "symbol": "NetMessageManager_SendInteract"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "SendCastSkill",
+  "ret": "void",
+  "args": "unsigned int,int,class irr::core::vector3d<float> *",
+  "symbol": "NetMessageManager_SendCastSkill"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "SendSingSkillDone",
+  "ret": "void",
+  "args": "int",
+  "symbol": "NetMessageManager_SendSingSkillDone"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "SendChatMessage",
+  "ret": "void",
+  "args": "const class std::basic_string<wchar_t,struct std::char_traits<wchar_t>,class std::allocator<wchar_t> > &",
+  "symbol": "NetMessageManager_SendChatMessage"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "SendCallFriend",
+  "ret": "void",
+  "args": "int,int",
+  "symbol": "NetMessageManager_SendCallFriend"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleMsgUnsupported",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleMsgUnsupported"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleMsgGameBreath",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleMsgGameBreath"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleMsgServerReady",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleMsgServerReady"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleMsgAccessDenied",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleMsgAccessDenied"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleMsgMovePlayer",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleMsgMovePlayer"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleMsgBlockDataBatch",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleMsgBlockDataBatch"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleMsgLandgraveOperationResult",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleMsgLandgraveOperationResult"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleMsgVillageOperationResult",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleMsgVillageOperationResult"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleMsgConnectOK",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleMsgConnectOK"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleMsgSwitchWorld",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleMsgSwitchWorld"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleMsgFurnaceAck",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleMsgFurnaceAck"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleMsgUpdateWeather",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleMsgUpdateWeather"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleMsgFastCacheData",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleMsgFastCacheData"
+ },
+ {
+  "class": "NetMessageManager",
+  "method": "HandleFunGame",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "NetMessageManager_HandleFunGame"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseRealNameVerify",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseRealNameVerify"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseHistoryName",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseHistoryName"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseDeliverGoods",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseDeliverGoods"
+ },
+ {
+  "class": "NetHttp",
+  "method": "requestCheckHotUpdate",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "NetHttp_requestCheckHotUpdate"
+ },
+ {
+  "class": "NetHttp",
+  "method": "notiSerVerifyOrder",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "NetHttp_notiSerVerifyOrder"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseNotiSerVerifyOrder",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseNotiSerVerifyOrder"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseNeedRobotVerify",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseNeedRobotVerify"
+ },
+ {
+  "class": "NetHttpTask",
+  "method": "doHttpWork",
+  "ret": "void",
+  "args": "bool",
+  "symbol": "NetHttpTask_doHttpWork"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseCreateRoleResponse",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseCreateRoleResponse"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseGetRoleListResponse",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseGetRoleListResponse"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseLoginSDKResponse",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseLoginSDKResponse"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseGuestLoginResponse",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseGuestLoginResponse"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseGetServerListResponse",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseGetServerListResponse"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseUpdateResponse",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseUpdateResponse"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseSMSCode",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseSMSCode"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseSMSValidate",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseSMSValidate"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseNicknameResponse",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseNicknameResponse"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseLandgraveLikeResponse",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseLandgraveLikeResponse"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseLandgraveAddLikeResponse",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseLandgraveAddLikeResponse"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseVillageInfo",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseVillageInfo"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseWorldsInfo",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseWorldsInfo"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseNoticeInfo",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseNoticeInfo"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseNoticeInfoImp",
+  "ret": "struct yy::NoticeResponse *",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "NetHttp_ParseNoticeInfoImp"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseReportDeviceInfo",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseReportDeviceInfo"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseQuickRegister",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseQuickRegister"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseBindAccount",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseBindAccount"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseGuestBindAccount",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseGuestBindAccount"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseModifyMobile",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseModifyMobile"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseModifyPassword",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseModifyPassword"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseUpdateGameFile",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseUpdateGameFile"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseCheckMobile",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseCheckMobile"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseSmsRegister",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseSmsRegister"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseRequestBookInfo",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseRequestBookInfo"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseRechargeList",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseRechargeList"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseRechargeApply",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseRechargeApply"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseOtherChannelRechargeApply",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseOtherChannelRechargeApply"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseRechargeOrder",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseRechargeOrder"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseOtherRechargeOrder",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseOtherRechargeOrder"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseLoiginImp",
+  "ret": "struct yy::HttpResponse *",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *,bool",
+  "symbol": "NetHttp_ParseLoiginImp"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseRequestOpenInVite",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseRequestOpenInVite"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseRequestOtherLogin",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseRequestOtherLogin"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseRequestVillageContributionRank",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseRequestVillageContributionRank"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseRequestTimeAxis",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseRequestTimeAxis"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseRequestSafeboxId",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseRequestSafeboxId"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseCacheManager",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseCacheManager"
+ },
+ {
+  "class": "NetHttp",
+  "method": "UserFeedback",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_UserFeedback"
+ },
+ {
+  "class": "NetHttp",
+  "method": "OnApkSignVerify",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_OnApkSignVerify"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseRequesttNetIPGet",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseRequesttNetIPGet"
+ },
+ {
+  "class": "NetHttp",
+  "method": "ParseRequestServerlistAll",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,struct HttpParam *",
+  "symbol": "NetHttp_ParseRequestServerlistAll"
+ },
+ {
+  "class": "GlCallbridge",
+  "method": "CheckError",
+  "ret": "unsigned int",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "GlCallbridge_CheckError"
+ },
+ {
+  "class": "CparticleScriptAffector",
+  "method": "affect",
+  "ret": "void",
+  "args": "unsigned int,struct irr::scene::SParticle *,unsigned int",
+  "symbol": "CparticleScriptAffector_affect"
+ },
+ {
+  "class": "CParticleScriptEmitter",
+  "method": "emitt",
+  "ret": "int",
+  "args": "unsigned int,unsigned int,struct irr::scene::SParticle *&",
+  "symbol": "CParticleScriptEmitter_emitt"
+ },
+ {
+  "class": "CParticleSequenceFrameAffector",
+  "method": "affect",
+  "ret": "void",
+  "args": "unsigned int,struct irr::scene::SParticle *,unsigned int",
+  "symbol": "CParticleSequenceFrameAffector_affect"
+ },
+ {
+  "class": "ResourceManager",
+  "method": "PrintStatInfo",
+  "ret": "void",
+  "args": "void",
+  "symbol": "ResourceManager_PrintStatInfo"
+ },
+ {
+  "class": "ResourceManager",
+  "method": "PrintCurTextures",
+  "ret": "void",
+  "args": "bool",
+  "symbol": "ResourceManager_PrintCurTextures"
+ },
+ {
+  "class": "ResourceManager",
+  "method": "DoTaskPrepareResources",
+  "ret": "void *",
+  "args": "void *",
+  "symbol": "ResourceManager_DoTaskPrepareResources"
+ },
+ {
+  "class": "ResourceManager",
+  "method": "DoTaskPrepareResourcesComplete",
+  "ret": "void *",
+  "args": "void *",
+  "symbol": "ResourceManager_DoTaskPrepareResourcesComplete"
+ },
+ {
+  "class": "ResourceManager",
+  "method": "Init",
+  "ret": "void",
+  "args": "void",
+  "symbol": "ResourceManager_Init"
+ },
+ {
+  "class": "MeshManager",
+  "method": "ClearExceptPreLoad",
+  "ret": "void",
+  "args": "void",
+  "symbol": "MeshManager_ClearExceptPreLoad"
+ },
+ {
+  "class": "MeshManager",
+  "method": "DoTaskComplete",
+  "ret": "void *",
+  "args": "void *",
+  "symbol": "MeshManager_DoTaskComplete"
+ },
+ {
+  "class": "MeshManager",
+  "method": "PrintSkinnedMeshInfo",
+  "ret": "void",
+  "args": "class irr::scene::ISkinnedMesh *,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "MeshManager_PrintSkinnedMeshInfo"
+ },
+ {
+  "class": "TextureManager",
+  "method": "GetOrGenerateImage",
+  "ret": "class irr::video::IImage *",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,bool",
+  "symbol": "TextureManager_GetOrGenerateImage"
+ },
+ {
+  "class": "TextureManager",
+  "method": "GetOrGenerateNodeIcon",
+  "ret": "class irr::video::IImage *",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,bool",
+  "symbol": "TextureManager_GetOrGenerateNodeIcon"
+ },
+ {
+  "class": "TextureManager",
+  "method": "GetOrLoadImage",
+  "ret": "class irr::video::IImage *",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "TextureManager_GetOrLoadImage"
+ },
+ {
+  "class": "TextureManager",
+  "method": "GenerateTexture",
+  "ret": "unsigned int",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,bool,bool",
+  "symbol": "TextureManager_GenerateTexture"
+ },
+ {
+  "class": "TextureUnite",
+  "method": "BeginUnite",
+  "ret": "bool",
+  "args": "bool",
+  "symbol": "TextureUnite_BeginUnite"
+ },
+ {
+  "class": "SystemSetting",
+  "method": "SetHintFast",
+  "ret": "bool",
+  "args": "bool",
+  "symbol": "SystemSetting_SetHintFast"
+ },
+ {
+  "class": "MaterialManager",
+  "method": "LoadAllMaterials",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "MaterialManager_LoadAllMaterials"
+ },
+ {
+  "class": "MaterialManager",
+  "method": "ParseUniforms",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "MaterialManager_ParseUniforms"
+ },
+ {
+  "class": "MaterialManager",
+  "method": "LoadOneMaterial",
+  "ret": "bool",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "MaterialManager_LoadOneMaterial"
+ },
+ {
+  "class": "MaterialManager",
+  "method": "AssembleShaderSource",
+  "ret": "bool",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,class yy::MaterialInfo *,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "MaterialManager_AssembleShaderSource"
+ },
+ {
+  "class": "NameList",
+  "method": "Print",
+  "ret": "void",
+  "args": "void",
+  "symbol": "NameList_Print"
+ },
+ {
+  "class": "RenderController",
+  "method": "Push",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RenderController_Push"
+ },
+ {
+  "class": "RenderController",
+  "method": "BeginRTT",
+  "ret": "void",
+  "args": "class irr::video::IVideoDriver *,class irr::video::SColor",
+  "symbol": "RenderController_BeginRTT"
+ },
+ {
+  "class": "RenderController",
+  "method": "RenderEagleMask",
+  "ret": "void",
+  "args": "class irr::video::IVideoDriver *",
+  "symbol": "RenderController_RenderEagleMask"
+ },
+ {
+  "class": "RenderController",
+  "method": "RenderHeightFog",
+  "ret": "bool",
+  "args": "class irr::video::IVideoDriver *,class irr::video::ITexture *",
+  "symbol": "RenderController_RenderHeightFog"
+ },
+ {
+  "class": "RenderController",
+  "method": "draw_depth_texture",
+  "ret": "void",
+  "args": "class irr::video::IVideoDriver *,class irr::video::ITexture *",
+  "symbol": "RenderController_draw_depth_texture"
+ },
+ {
+  "class": "ShaderManager",
+  "method": "GetOrGenerateShader",
+  "ret": "const class yy::ShaderInfo &",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,const bool",
+  "symbol": "ShaderManager_GetOrGenerateShader"
+ },
+ {
+  "class": "ShaderManager",
+  "method": "GetShaderNoGenerate",
+  "ret": "const class yy::ShaderInfo &",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,const bool",
+  "symbol": "ShaderManager_GetShaderNoGenerate"
+ },
+ {
+  "class": "ShaderManager",
+  "method": "GenerateShader",
+  "ret": "class yy::ShaderInfo",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,const bool,unsigned int &",
+  "symbol": "ShaderManager_GenerateShader"
+ },
+ {
+  "class": "UniformValueSetter",
+  "method": "SetUniformValue",
+  "ret": "bool",
+  "args": "unsigned int,enum yy::E_UNIFORM_NAME",
+  "symbol": "UniformValueSetter_SetUniformValue"
+ },
+ {
+  "class": "UniformValueSetter",
+  "method": "SetValue",
+  "ret": "bool",
+  "args": "unsigned int,enum yy::E_UNIFORM_NAME,const float *,int,bool,bool",
+  "symbol": "UniformValueSetter_SetValue"
+ },
+ {
+  "class": "UniformValueSetter",
+  "method": "SetValueIfNeed",
+  "ret": "bool",
+  "args": "class yy::UniformValue &,unsigned int,enum yy::E_UNIFORM_NAME,const float *,int",
+  "symbol": "UniformValueSetter_SetValueIfNeed"
+ },
+ {
+  "class": "LuaEngine",
+  "method": "ExecuteFile",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "LuaEngine_ExecuteFile"
+ },
+ {
+  "class": "LuaEngine",
+  "method": "RegisterFunction",
+  "ret": "bool",
+  "args": "struct lua_State *,const char *,const char *,int (__cdecl *",
+  "symbol": "LuaEngine_RegisterFunction"
+ },
+ {
+  "class": "CModule",
+  "method": "SetModuleLogic",
+  "ret": "void",
+  "args": "class yy::IModuleLogic *",
+  "symbol": "CModule_SetModuleLogic"
+ },
+ {
+  "class": "ModuleEngine",
+  "method": "LoadModule",
+  "ret": "bool",
+  "args": "enum E_MODULE_ID",
+  "symbol": "ModuleEngine_LoadModule"
+ },
+ {
+  "class": "ModuleEngine",
+  "method": "LoadAllModules",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "ModuleEngine_LoadAllModules"
+ },
+ {
+  "class": "ModuleEngine",
+  "method": "DependAnalysis",
+  "ret": "bool",
+  "args": "class std::vector<class yy::IModule *,class std::allocator<class yy::IModule *> > &,class std::vector<class yy::IModule *,class std::allocator<class yy::IModule *> > &,class std::vector<enum E_MODULE_ID,class std::allocator<enum E_MODULE_ID> > &",
+  "symbol": "ModuleEngine_DependAnalysis"
+ },
+ {
+  "class": "EventReceiver",
+  "method": "OnEvent",
+  "ret": "bool",
+  "args": "const struct irr::SEvent &",
+  "symbol": "EventReceiver_OnEvent"
+ },
+ {
+  "class": "UIEngine",
+  "method": "InitCEGUI",
+  "ret": "bool",
+  "args": "class irr::IrrlichtDevice *",
+  "symbol": "UIEngine_InitCEGUI"
+ },
+ {
+  "class": "UIEngine",
+  "method": "RenderCEGUI",
+  "ret": "void",
+  "args": "void",
+  "symbol": "UIEngine_RenderCEGUI"
+ },
+ {
+  "class": "UIEngine",
+  "method": "ShowDialog",
+  "ret": "class yy::BasePage *",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "UIEngine_ShowDialog"
+ },
+ {
+  "class": "UIEngine",
+  "method": "setHasMenu",
+  "ret": "void",
+  "args": "bool",
+  "symbol": "UIEngine_setHasMenu"
+ },
+ {
+  "class": "FontEngine",
+  "method": "updateSkin",
+  "ret": "void",
+  "args": "void",
+  "symbol": "FontEngine_updateSkin"
+ },
+ {
+  "class": "FontEngine",
+  "method": "initFont",
+  "ret": "void",
+  "args": "unsigned int,enum FontMode",
+  "symbol": "FontEngine_initFont"
+ },
+ {
+  "class": "FontEngine",
+  "method": "initSimpleFont",
+  "ret": "void",
+  "args": "unsigned int,enum FontMode",
+  "symbol": "FontEngine_initSimpleFont"
+ },
+ {
+  "class": "Game",
+  "method": "run",
+  "ret": "void",
+  "args": "void",
+  "symbol": "Game_run"
+ },
+ {
+  "class": "Game",
+  "method": "getServerContent",
+  "ret": "bool",
+  "args": "bool *",
+  "symbol": "Game_getServerContent"
+ },
+ {
+  "class": "Game",
+  "method": "updateProfilers",
+  "ret": "void",
+  "args": "const struct GameRunData &,const struct RunStats &,const struct FpsControl &,float",
+  "symbol": "Game_updateProfilers"
+ },
+ {
+  "class": "Game",
+  "method": "toggleFullViewRange",
+  "ret": "void",
+  "args": "float *",
+  "symbol": "Game_toggleFullViewRange"
+ },
+ {
+  "class": "Game",
+  "method": "processClientEvents",
+  "ret": "void",
+  "args": "struct CameraOrientation *,float *",
+  "symbol": "Game_processClientEvents"
+ },
+ {
+  "class": "Game",
+  "method": "processPlayerInteraction",
+  "ret": "void",
+  "args": "class std::vector<struct std::pair<class irr::core::aabbox3d<float>,class yy::obbbox3d<float> >,class std::allocator<struct std::pair<class irr::core::aabbox3d<float>,class yy::obbbox3d<float> > > > &,struct GameRunData *,float,bool,bool",
+  "symbol": "Game_processPlayerInteraction"
+ },
+ {
+  "class": "Game",
+  "method": "handlePointingAtNode",
+  "ret": "void",
+  "args": "struct GameRunData *,const struct PointedThing &,const struct ItemDefinition &,const class ItemStack &,float",
+  "symbol": "Game_handlePointingAtNode"
+ },
+ {
+  "class": "Game",
+  "method": "extendedResourceCleanup",
+  "ret": "void",
+  "args": "void",
+  "symbol": "Game_extendedResourceCleanup"
+ },
+ {
+  "class": "Game",
+  "method": "showHelp",
+  "ret": "void",
+  "args": "void",
+  "symbol": "Game_showHelp"
+ },
+ {
+  "class": "GameEngine",
+  "method": "Run",
+  "ret": "void",
+  "args": "class std::basic_string<wchar_t,struct std::char_traits<wchar_t>,class std::allocator<wchar_t> > &",
+  "symbol": "GameEngine_Run"
+ },
+ {
+  "class": "LandgraveLikeHandler",
+  "method": "OnHttpRequestDone",
+  "ret": "void",
+  "args": "struct yy::HttpResponse *",
+  "symbol": "LandgraveLikeHandler_OnHttpRequestDone"
+ },
+ {
+  "class": "LocalPlayer",
+  "method": "SetLoginSevenStatus",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "LocalPlayer_SetLoginSevenStatus"
+ },
+ {
+  "class": "LocalPlayer",
+  "method": "SetCommonLoginAwardStatus",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "LocalPlayer_SetCommonLoginAwardStatus"
+ },
+ {
+  "class": "debug",
+  "method": "logCrashReason",
+  "ret": "void",
+  "args": "int,bool,enum el::Level,const char *",
+  "symbol": "debug_logCrashReason"
+ },
+ {
+  "class": "MeshCollector",
+  "method": "append",
+  "ret": "void",
+  "args": "const struct TileSpec &,const struct irr::video::S3DVertex *,unsigned int,const unsigned short *,unsigned int,bool",
+  "symbol": "MeshCollector_append"
+ },
+ {
+  "class": "ClientGMCommand",
+  "method": "ShowBuff",
+  "ret": "void",
+  "args": "class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "ClientGMCommand_ShowBuff"
+ },
+ {
+  "class": "ClientGMCommand",
+  "method": "ProcessGMCommand",
+  "ret": "bool",
+  "args": "const class std::basic_string<wchar_t,struct std::char_traits<wchar_t>,class std::allocator<wchar_t> > &",
+  "symbol": "ClientGMCommand_ProcessGMCommand"
+ },
+ {
+  "class": "AntiDebugHelper",
+  "method": "SigCheck",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "AntiDebugHelper_SigCheck"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "OnUniversalInvite",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ArenaModule_OnUniversalInvite"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "onParseError",
+  "ret": "void",
+  "args": "class Message *",
+  "symbol": "ArenaModule_onParseError"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "onTargetRefuse",
+  "ret": "void",
+  "args": "int,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ArenaModule_onTargetRefuse"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "onReceiveInvite",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ArenaModule_onReceiveInvite"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "onTeamMemberSync",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ArenaModule_onTeamMemberSync"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "onTeamNotice",
+  "ret": "void",
+  "args": "int,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ArenaModule_onTeamNotice"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "processMatchTeamErr",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ArenaModule_processMatchTeamErr"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "onMatchTeamUpdate",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ArenaModule_onMatchTeamUpdate"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "processMatchTeamInvite",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ArenaModule_processMatchTeamInvite"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "HandleHistoryRank",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ArenaModule_HandleHistoryRank"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "parseMatchTeamScoreRank",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ArenaModule_parseMatchTeamScoreRank"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "parseGuessRank",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ArenaModule_parseGuessRank"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "parseGuessInfo",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ArenaModule_parseGuessInfo"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "parseMatchFinalFights",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ArenaModule_parseMatchFinalFights"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "parseGroupTeamInfo",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ArenaModule_parseGroupTeamInfo"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "OnUniversalTeamUpdate",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ArenaModule_OnUniversalTeamUpdate"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "onUniversalTeamDismiss",
+  "ret": "void",
+  "args": "void",
+  "symbol": "ArenaModule_onUniversalTeamDismiss"
+ },
+ {
+  "class": "ArenaModule",
+  "method": "OnUniversalTeamResp",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ArenaModule_OnUniversalTeamResp"
+ },
+ {
+  "class": "BossCopyHudHelper",
+  "method": "ShowBossHp",
+  "ret": "void",
+  "args": "int,int,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,float,float,float",
+  "symbol": "BossCopyHudHelper_ShowBossHp"
+ },
+ {
+  "class": "BossCopyHudHelper",
+  "method": "HideBossState",
+  "ret": "void",
+  "args": "int",
+  "symbol": "BossCopyHudHelper_HideBossState"
+ },
+ {
+  "class": "ModBossCopy",
+  "method": "CheckAndUpdateBossHp",
+  "ret": "bool",
+  "args": "int,int,int,float,float,float",
+  "symbol": "ModBossCopy_CheckAndUpdateBossHp"
+ },
+ {
+  "class": "BuildingInfoDownloader",
+  "method": "OnGetBuildingConfigInfo",
+  "ret": "void",
+  "args": "bool,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "BuildingInfoDownloader_OnGetBuildingConfigInfo"
+ },
+ {
+  "class": "BuildingInfoDownloader",
+  "method": "OnGetRecommendConfigInfo",
+  "ret": "void",
+  "args": "bool,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "BuildingInfoDownloader_OnGetRecommendConfigInfo"
+ },
+ {
+  "class": "ModBuildingShow",
+  "method": "OnGotHotContent",
+  "ret": "void",
+  "args": "const class std::map<int,int,struct std::less<int>,class std::allocator<struct std::pair<int const ,int> > > &",
+  "symbol": "ModBuildingShow_OnGotHotContent"
+ },
+ {
+  "class": "ModBuildingShow",
+  "method": "BeginTeleToBuilding",
+  "ret": "void",
+  "args": "int,const class irr::core::vector3d<short> &",
+  "symbol": "ModBuildingShow_BeginTeleToBuilding"
+ },
+ {
+  "class": "ChangeRoleInfoMod",
+  "method": "OnGetChangeResult",
+  "ret": "void",
+  "args": "const class s2c_player_appearance &",
+  "symbol": "ChangeRoleInfoMod_OnGetChangeResult"
+ },
+ {
+  "class": "ChatInfoManager",
+  "method": "initChatInfo",
+  "ret": "void",
+  "args": "const class Json::Value &,bool",
+  "symbol": "ChatInfoManager_initChatInfo"
+ },
+ {
+  "class": "ChatInfoManager",
+  "method": "AppendAndSortChatInfo",
+  "ret": "bool",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,unsigned int,class std::vector<struct ChatLimit::ChatInfo *,class std::allocator<struct ChatLimit::ChatInfo *> > &",
+  "symbol": "ChatInfoManager_AppendAndSortChatInfo"
+ },
+ {
+  "class": "ChatInfoManager",
+  "method": "initLimitFileName",
+  "ret": "void",
+  "args": "void",
+  "symbol": "ChatInfoManager_initLimitFileName"
+ },
+ {
+  "class": "ModChatLimit",
+  "method": "notifyLimitChat",
+  "ret": "void",
+  "args": "void",
+  "symbol": "ModChatLimit_notifyLimitChat"
+ },
+ {
+  "class": "ModuleElf",
+  "method": "ShowElfTalk",
+  "ret": "void",
+  "args": "int,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ModuleElf_ShowElfTalk"
+ },
+ {
+  "class": "ModuleElf",
+  "method": "processTalk",
+  "ret": "void",
+  "args": "float",
+  "symbol": "ModuleElf_processTalk"
+ },
+ {
+  "class": "ModuleElf",
+  "method": "processShow",
+  "ret": "void",
+  "args": "float",
+  "symbol": "ModuleElf_processShow"
+ },
+ {
+  "class": "ModuleElf",
+  "method": "processAction",
+  "ret": "void",
+  "args": "float",
+  "symbol": "ModuleElf_processAction"
+ },
+ {
+  "class": "FishGameController",
+  "method": "StartGame",
+  "ret": "void",
+  "args": "class LocalFishGameInfo *,class FishControl *",
+  "symbol": "FishGameController_StartGame"
+ },
+ {
+  "class": "fish_game_helper",
+  "method": "InitFishFobidConfig",
+  "ret": "void",
+  "args": "void",
+  "symbol": "fish_game_helper_InitFishFobidConfig"
+ },
+ {
+  "class": "UpdateModule",
+  "method": "DoNormalTask",
+  "ret": "void *",
+  "args": "void *",
+  "symbol": "UpdateModule_DoNormalTask"
+ },
+ {
+  "class": "ModHelloWorld",
+  "method": "Load",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "ModHelloWorld_Load"
+ },
+ {
+  "class": "ModHelloWorld",
+  "method": "UnLoad",
+  "ret": "void",
+  "args": "void",
+  "symbol": "ModHelloWorld_UnLoad"
+ },
+ {
+  "class": "ModHelloWorld",
+  "method": "ProcessEvent",
+  "ret": "void",
+  "args": "const class yy::ModuleEvent &",
+  "symbol": "ModHelloWorld_ProcessEvent"
+ },
+ {
+  "class": "MallDataModule",
+  "method": "OnBuySuccsee",
+  "ret": "void",
+  "args": "int,int,int",
+  "symbol": "MallDataModule_OnBuySuccsee"
+ },
+ {
+  "class": "MallDataModule",
+  "method": "onGetMallAdInfo",
+  "ret": "void",
+  "args": "bool,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "MallDataModule_onGetMallAdInfo"
+ },
+ {
+  "class": "MallDataModule",
+  "method": "UpdateShopData",
+  "ret": "void",
+  "args": "const class shop_money::shop &",
+  "symbol": "MallDataModule_UpdateShopData"
+ },
+ {
+  "class": "MatchModule",
+  "method": "refreshFishMatchInfo",
+  "ret": "void",
+  "args": "class s2c_match_refreshinfo *",
+  "symbol": "MatchModule_refreshFishMatchInfo"
+ },
+ {
+  "class": "MentorshipModule",
+  "method": "Load",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "MentorshipModule_Load"
+ },
+ {
+  "class": "MentorshipModule",
+  "method": "GetMasterBigaward",
+  "ret": "class std::allocator<int> >",
+  "args": "unsigned int,unsigned int",
+  "symbol": "MentorshipModule_GetMasterBigaward"
+ },
+ {
+  "class": "ModuleMount",
+  "method": "OnMountDataUpdate",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ModuleMount_OnMountDataUpdate"
+ },
+ {
+  "class": "CModMultiWorld",
+  "method": "IsNeedSwitchRes",
+  "ret": "bool",
+  "args": "int,int",
+  "symbol": "CModMultiWorld_IsNeedSwitchRes"
+ },
+ {
+  "class": "SettingDataModule",
+  "method": "loadWorldEventCfg",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "SettingDataModule_loadWorldEventCfg"
+ },
+ {
+  "class": "SettingDataModule",
+  "method": "OnHttpRequestDone",
+  "ret": "void",
+  "args": "struct yy::HttpResponse *",
+  "symbol": "SettingDataModule_OnHttpRequestDone"
+ },
+ {
+  "class": "SettingDataModule",
+  "method": "GetSkinData",
+  "ret": "class SkinSetting *",
+  "args": "int,int",
+  "symbol": "SettingDataModule_GetSkinData"
+ },
+ {
+  "class": "SettingDataModule",
+  "method": "GetCommunitySetting",
+  "ret": "const class CommunitySetting *",
+  "args": "int",
+  "symbol": "SettingDataModule_GetCommunitySetting"
+ },
+ {
+  "class": "EnchantSetting",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "EnchantSetting_LoadFields"
+ },
+ {
+  "class": "GemAttrSetting",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "GemAttrSetting_LoadFields"
+ },
+ {
+  "class": "SkinSetting",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "SkinSetting_LoadFields"
+ },
+ {
+  "class": "BossInfo",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "BossInfo_LoadFields"
+ },
+ {
+  "class": "SkillModule",
+  "method": "OnUpdateSkillList",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "SkillModule_OnUpdateSkillList"
+ },
+ {
+  "class": "SkillSeq",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "SkillSeq_LoadFields"
+ },
+ {
+  "class": "SkillConfig",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "SkillConfig_LoadFields"
+ },
+ {
+  "class": "ModSNS",
+  "method": "HandlerGameSnsMessage",
+  "ret": "void",
+  "args": "const class game_sns &",
+  "symbol": "ModSNS_HandlerGameSnsMessage"
+ },
+ {
+  "class": "ModSNS",
+  "method": "Load",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "ModSNS_Load"
+ },
+ {
+  "class": "ModSNS",
+  "method": "AddFriend",
+  "ret": "void",
+  "args": "class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "ModSNS_AddFriend"
+ },
+ {
+  "class": "ModSNS",
+  "method": "RemoveFriend",
+  "ret": "void",
+  "args": "class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "ModSNS_RemoveFriend"
+ },
+ {
+  "class": "ModSNS",
+  "method": "SetFriendNoteName",
+  "ret": "void",
+  "args": "class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,int,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ModSNS_SetFriendNoteName"
+ },
+ {
+  "class": "ModSNS",
+  "method": "saveRecentContacts",
+  "ret": "void",
+  "args": "void",
+  "symbol": "ModSNS_saveRecentContacts"
+ },
+ {
+  "class": "ModSNS",
+  "method": "initRecentContacts",
+  "ret": "void",
+  "args": "void",
+  "symbol": "ModSNS_initRecentContacts"
+ },
+ {
+  "class": "ModSNS",
+  "method": "AddBlackFriend",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ModSNS_AddBlackFriend"
+ },
+ {
+  "class": "ModSNS",
+  "method": "RemoveBlackFriend",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ModSNS_RemoveBlackFriend"
+ },
+ {
+  "class": "DungeonMsgTemplate",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "DungeonMsgTemplate_LoadFields"
+ },
+ {
+  "class": "ModSNS",
+  "method": "ClearFriendNote",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ModSNS_ClearFriendNote"
+ },
+ {
+  "class": "ModSNSUniversal",
+  "method": "AddFriend",
+  "ret": "void",
+  "args": "class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "ModSNSUniversal_AddFriend"
+ },
+ {
+  "class": "ModSNSUniversal",
+  "method": "RemoveFriend",
+  "ret": "void",
+  "args": "class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "ModSNSUniversal_RemoveFriend"
+ },
+ {
+  "class": "ModSNSUniversal",
+  "method": "OnFindUniversalPlayer",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ModSNSUniversal_OnFindUniversalPlayer"
+ },
+ {
+  "class": "ModSNSUniversal",
+  "method": "SetUniversalGlooxPassword",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ModSNSUniversal_SetUniversalGlooxPassword"
+ },
+ {
+  "class": "SNSGlooxUniversal",
+  "method": "onConnect",
+  "ret": "void",
+  "args": "void",
+  "symbol": "SNSGlooxUniversal_onConnect"
+ },
+ {
+  "class": "SNSGlooxUniversal",
+  "method": "onDisconnect",
+  "ret": "void",
+  "args": "enum gloox::ConnectionError",
+  "symbol": "SNSGlooxUniversal_onDisconnect"
+ },
+ {
+  "class": "SNSGlooxUniversal",
+  "method": "handleLog",
+  "ret": "void",
+  "args": "enum gloox::LogLevel,enum gloox::LogArea,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "SNSGlooxUniversal_handleLog"
+ },
+ {
+  "class": "SNSGlooxUniversal",
+  "method": "handleItemSubscribed",
+  "ret": "void",
+  "args": "const class gloox::JID &",
+  "symbol": "SNSGlooxUniversal_handleItemSubscribed"
+ },
+ {
+  "class": "SNSGlooxUniversal",
+  "method": "handleItemAdded",
+  "ret": "void",
+  "args": "const class gloox::JID &",
+  "symbol": "SNSGlooxUniversal_handleItemAdded"
+ },
+ {
+  "class": "SNSGlooxUniversal",
+  "method": "handleItemUnsubscribed",
+  "ret": "void",
+  "args": "const class gloox::JID &",
+  "symbol": "SNSGlooxUniversal_handleItemUnsubscribed"
+ },
+ {
+  "class": "SNSGlooxUniversal",
+  "method": "handleItemRemoved",
+  "ret": "void",
+  "args": "const class gloox::JID &",
+  "symbol": "SNSGlooxUniversal_handleItemRemoved"
+ },
+ {
+  "class": "SNSGlooxUniversal",
+  "method": "handleItemUpdated",
+  "ret": "void",
+  "args": "const class gloox::JID &",
+  "symbol": "SNSGlooxUniversal_handleItemUpdated"
+ },
+ {
+  "class": "SNSGlooxUniversal",
+  "method": "handleRosterError",
+  "ret": "void",
+  "args": "const class gloox::IQ &",
+  "symbol": "SNSGlooxUniversal_handleRosterError"
+ },
+ {
+  "class": "SNSGlooxUniversal",
+  "method": "handleSelfPresence",
+  "ret": "void",
+  "args": "const class gloox::RosterItem &,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,enum gloox::Presence::PresenceType,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "SNSGlooxUniversal_handleSelfPresence"
+ },
+ {
+  "class": "SNSGlooxUniversal",
+  "method": "handleSubscriptionRequest",
+  "ret": "bool",
+  "args": "const class gloox::JID &,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "SNSGlooxUniversal_handleSubscriptionRequest"
+ },
+ {
+  "class": "SNSGlooxUniversal",
+  "method": "handleUnsubscriptionRequest",
+  "ret": "bool",
+  "args": "const class gloox::JID &,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "SNSGlooxUniversal_handleUnsubscriptionRequest"
+ },
+ {
+  "class": "SNSGlooxUniversal",
+  "method": "handleNonrosterPresence",
+  "ret": "void",
+  "args": "const class gloox::Presence &",
+  "symbol": "SNSGlooxUniversal_handleNonrosterPresence"
+ },
+ {
+  "class": "SNSGlooxUniversal",
+  "method": "handlePresence",
+  "ret": "void",
+  "args": "const class gloox::Presence &",
+  "symbol": "SNSGlooxUniversal_handlePresence"
+ },
+ {
+  "class": "SNSGlooxUniversal",
+  "method": "handleVCardResult",
+  "ret": "void",
+  "args": "enum gloox::VCardHandler::VCardContext,const class gloox::JID &,enum gloox::StanzaError",
+  "symbol": "SNSGlooxUniversal_handleVCardResult"
+ },
+ {
+  "class": "SNSGlooxUniversal",
+  "method": "addFriend",
+  "ret": "void",
+  "args": "class SNSClientEvent *",
+  "symbol": "SNSGlooxUniversal_addFriend"
+ },
+ {
+  "class": "SoundConfig",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "SoundConfig_LoadFields"
+ },
+ {
+  "class": "WorldBgSound",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "WorldBgSound_LoadFields"
+ },
+ {
+  "class": "SoundPlayInfo",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "SoundPlayInfo_LoadFields"
+ },
+ {
+  "class": "NodeSoundInfo",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "NodeSoundInfo_LoadFields"
+ },
+ {
+  "class": "ItemSoundInfo",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "ItemSoundInfo_LoadFields"
+ },
+ {
+  "class": "SoundModuleLogic",
+  "method": "Load",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "SoundModuleLogic_Load"
+ },
+ {
+  "class": "SoundModuleLogic",
+  "method": "Step",
+  "ret": "void",
+  "args": "float",
+  "symbol": "SoundModuleLogic_Step"
+ },
+ {
+  "class": "SoundModuleLogic",
+  "method": "PlayBGSound",
+  "ret": "void",
+  "args": "int",
+  "symbol": "SoundModuleLogic_PlayBGSound"
+ },
+ {
+  "class": "SoundModuleLogic",
+  "method": "PlayNormalSound",
+  "ret": "int",
+  "args": "int,bool,class irr::core::vector3d<float>",
+  "symbol": "SoundModuleLogic_PlayNormalSound"
+ },
+ {
+  "class": "SoundModuleLogic",
+  "method": "LoadSoundConfigs",
+  "ret": "void",
+  "args": "void",
+  "symbol": "SoundModuleLogic_LoadSoundConfigs"
+ },
+ {
+  "class": "ModuleStall",
+  "method": "SetStallInventory",
+  "ret": "void",
+  "args": "const class irr::core::vector3d<short> &,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ModuleStall_SetStallInventory"
+ },
+ {
+  "class": "TimeAxisManager",
+  "method": "parseTimeAxis",
+  "ret": "void",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "TimeAxisManager_parseTimeAxis"
+ },
+ {
+  "class": "TimeAxisManager",
+  "method": "UnLockIndex",
+  "ret": "void",
+  "args": "int",
+  "symbol": "TimeAxisManager_UnLockIndex"
+ },
+ {
+  "class": "CModWeather",
+  "method": "SetWeather",
+  "ret": "bool",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,enum WeatherControlType",
+  "symbol": "CModWeather_SetWeather"
+ },
+ {
+  "class": "CModWeather",
+  "method": "InitSky",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "CModWeather_InitSky"
+ },
+ {
+  "class": "SkySceneNode",
+  "method": "GenerateMesh",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "SkySceneNode_GenerateMesh"
+ },
+ {
+  "class": "MyDefaultClient",
+  "method": "OnAfterCreated",
+  "ret": "void",
+  "args": "class scoped_refptr<class CefBrowser>",
+  "symbol": "MyDefaultClient_OnAfterCreated"
+ },
+ {
+  "class": "MyDefaultClient",
+  "method": "DoClose",
+  "ret": "bool",
+  "args": "class scoped_refptr<class CefBrowser>",
+  "symbol": "MyDefaultClient_DoClose"
+ },
+ {
+  "class": "MyDefaultClient",
+  "method": "OnBeforeClose",
+  "ret": "void",
+  "args": "class scoped_refptr<class CefBrowser>",
+  "symbol": "MyDefaultClient_OnBeforeClose"
+ },
+ {
+  "class": "MyDefaultClient",
+  "method": "OnLoadError",
+  "ret": "void",
+  "args": "class scoped_refptr<class CefBrowser>,class scoped_refptr<class CefFrame>,cef_errorcode_t,const class CefStringBase<struct CefStringTraitsUTF16> &,const class CefStringBase<struct CefStringTraitsUTF16> &",
+  "symbol": "MyDefaultClient_OnLoadError"
+ },
+ {
+  "class": "MyDefaultClient",
+  "method": "OnProcessMessageReceived",
+  "ret": "bool",
+  "args": "class scoped_refptr<class CefBrowser>,class scoped_refptr<class CefFrame>,cef_process_id_t,class scoped_refptr<class CefProcessMessage>",
+  "symbol": "MyDefaultClient_OnProcessMessageReceived"
+ },
+ {
+  "class": "QueueProcess",
+  "method": "Instance",
+  "ret": "class QueueProcess *",
+  "args": "void",
+  "symbol": "QueueProcess_Instance"
+ },
+ {
+  "class": "RAnimationCtrl",
+  "method": "PlayAnimation",
+  "ret": "void",
+  "args": "const class AnimationPlayParam &,bool",
+  "symbol": "RAnimationCtrl_PlayAnimation"
+ },
+ {
+  "class": "RMoveCtrl",
+  "method": "MovePath",
+  "ret": "void",
+  "args": "const class std::vector<class irr::core::vector3d<float>,class std::allocator<class irr::core::vector3d<float> > > &,int",
+  "symbol": "RMoveCtrl_MovePath"
+ },
+ {
+  "class": "ModelStartInfo",
+  "method": "Deserialize",
+  "ret": "void",
+  "args": "class std::basic_istringstream<char,struct std::char_traits<char>,class std::allocator<char> > *",
+  "symbol": "ModelStartInfo_Deserialize"
+ },
+ {
+  "class": "RNpcModel",
+  "method": "SetNpcParam",
+  "ret": "void",
+  "args": "int,float *,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,class std::function<void __cdecl(class RObjectModel *",
+  "symbol": "RNpcModel_SetNpcParam"
+ },
+ {
+  "class": "RNpcModel",
+  "method": "BindEffect",
+  "ret": "bool",
+  "args": "class REffect *,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "RNpcModel_BindEffect"
+ },
+ {
+  "class": "RObjectModel",
+  "method": "PlayEffect",
+  "ret": "int",
+  "args": "int",
+  "symbol": "RObjectModel_PlayEffect"
+ },
+ {
+  "class": "RPlayerModel",
+  "method": "SetSkin",
+  "ret": "void",
+  "args": "int,int",
+  "symbol": "RPlayerModel_SetSkin"
+ },
+ {
+  "class": "RBuffMgr",
+  "method": "CreateBuff",
+  "ret": "class RBuff *",
+  "args": "unsigned int,class RCharacter *,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "RBuffMgr_CreateBuff"
+ },
+ {
+  "class": "RCharacter",
+  "method": "updateAnimation",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,bool",
+  "symbol": "RCharacter_updateAnimation"
+ },
+ {
+  "class": "RCharacter",
+  "method": "PlayAnimation",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,bool,bool,bool,bool",
+  "symbol": "RCharacter_PlayAnimation"
+ },
+ {
+  "class": "RCharacter",
+  "method": "ProcessMessage",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "RCharacter_ProcessMessage"
+ },
+ {
+  "class": "RCharacter",
+  "method": "processSingleAnim",
+  "ret": "void",
+  "args": "class std::basic_istringstream<char,struct std::char_traits<char>,class std::allocator<char> > *",
+  "symbol": "RCharacter_processSingleAnim"
+ },
+ {
+  "class": "RCharacter",
+  "method": "setAnimation",
+  "ret": "void",
+  "args": "int,int,bool,int,bool,bool",
+  "symbol": "RCharacter_setAnimation"
+ },
+ {
+  "class": "RCharacter",
+  "method": "processProperty",
+  "ret": "void",
+  "args": "class std::basic_istringstream<char,struct std::char_traits<char>,class std::allocator<char> > *",
+  "symbol": "RCharacter_processProperty"
+ },
+ {
+  "class": "RCharacter",
+  "method": "processAddBuff",
+  "ret": "void",
+  "args": "class std::basic_istringstream<char,struct std::char_traits<char>,class std::allocator<char> > *",
+  "symbol": "RCharacter_processAddBuff"
+ },
+ {
+  "class": "RCharacter",
+  "method": "processEndBuff",
+  "ret": "void",
+  "args": "class std::basic_istringstream<char,struct std::char_traits<char>,class std::allocator<char> > *",
+  "symbol": "RCharacter_processEndBuff"
+ },
+ {
+  "class": "RCharacter",
+  "method": "processSkillStart",
+  "ret": "void",
+  "args": "class std::basic_istringstream<char,struct std::char_traits<char>,class std::allocator<char> > *",
+  "symbol": "RCharacter_processSkillStart"
+ },
+ {
+  "class": "RCharacter",
+  "method": "processSkillFinish",
+  "ret": "void",
+  "args": "class std::basic_istringstream<char,struct std::char_traits<char>,class std::allocator<char> > *",
+  "symbol": "RCharacter_processSkillFinish"
+ },
+ {
+  "class": "RCharacter",
+  "method": "processAttribute",
+  "ret": "void",
+  "args": "class std::basic_istringstream<char,struct std::char_traits<char>,class std::allocator<char> > *",
+  "symbol": "RCharacter_processAttribute"
+ },
+ {
+  "class": "RCharacter",
+  "method": "processMountFoodLevel",
+  "ret": "void",
+  "args": "class std::basic_istringstream<char,struct std::char_traits<char>,class std::allocator<char> > *",
+  "symbol": "RCharacter_processMountFoodLevel"
+ },
+ {
+  "class": "RCharacter",
+  "method": "stepDamageShow",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RCharacter_stepDamageShow"
+ },
+ {
+  "class": "RCharacter",
+  "method": "processFashion",
+  "ret": "void",
+  "args": "class std::basic_istringstream<char,struct std::char_traits<char>,class std::allocator<char> > *",
+  "symbol": "RCharacter_processFashion"
+ },
+ {
+  "class": "RCharacter",
+  "method": "processElfData",
+  "ret": "void",
+  "args": "class std::basic_istringstream<char,struct std::char_traits<char>,class std::allocator<char> > *",
+  "symbol": "RCharacter_processElfData"
+ },
+ {
+  "class": "RCharacter",
+  "method": "processStopElfAction",
+  "ret": "void",
+  "args": "class std::basic_istringstream<char,struct std::char_traits<char>,class std::allocator<char> > *",
+  "symbol": "RCharacter_processStopElfAction"
+ },
+ {
+  "class": "RCharacter",
+  "method": "Init",
+  "ret": "void",
+  "args": "int,unsigned char,class ClientEnvironment *,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,bool",
+  "symbol": "RCharacter_Init"
+ },
+ {
+  "class": "RCharacter",
+  "method": "OnClientStartSkill",
+  "ret": "void",
+  "args": "unsigned int,int",
+  "symbol": "RCharacter_OnClientStartSkill"
+ },
+ {
+  "class": "RCharacter",
+  "method": "OnStartSkill",
+  "ret": "void",
+  "args": "unsigned int,int",
+  "symbol": "RCharacter_OnStartSkill"
+ },
+ {
+  "class": "RCharacter",
+  "method": "OnFinishSkill",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RCharacter_OnFinishSkill"
+ },
+ {
+  "class": "RCharacter",
+  "method": "PlayActionAni",
+  "ret": "void",
+  "args": "int",
+  "symbol": "RCharacter_PlayActionAni"
+ },
+ {
+  "class": "RCharacter",
+  "method": "PlaySelfEffect",
+  "ret": "unsigned int",
+  "args": "unsigned int",
+  "symbol": "RCharacter_PlaySelfEffect"
+ },
+ {
+  "class": "RCharacter",
+  "method": "init",
+  "ret": "void",
+  "args": "int,unsigned char,class ClientEnvironment *,const class ModelStartInfo &,bool",
+  "symbol": "RCharacter_init"
+ },
+ {
+  "class": "RCharacter",
+  "method": "PlaySceneEffect",
+  "ret": "unsigned int",
+  "args": "unsigned int",
+  "symbol": "RCharacter_PlaySceneEffect"
+ },
+ {
+  "class": "RCharacter",
+  "method": "OnAddBuff",
+  "ret": "void",
+  "args": "const class MsgBuff *",
+  "symbol": "RCharacter_OnAddBuff"
+ },
+ {
+  "class": "RCharacter",
+  "method": "InitForSim",
+  "ret": "bool",
+  "args": "int,class ClientEnvironment *",
+  "symbol": "RCharacter_InitForSim"
+ },
+ {
+  "class": "RCharacter",
+  "method": "OnRemoveBuff",
+  "ret": "void",
+  "args": "unsigned int",
+  "symbol": "RCharacter_OnRemoveBuff"
+ },
+ {
+  "class": "RCharacter",
+  "method": "processOnVehicleData",
+  "ret": "void",
+  "args": "class std::basic_istringstream<char,struct std::char_traits<char>,class std::allocator<char> > *",
+  "symbol": "RCharacter_processOnVehicleData"
+ },
+ {
+  "class": "RCharacter",
+  "method": "OnCharacterRemove",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RCharacter_OnCharacterRemove"
+ },
+ {
+  "class": "RCharacter",
+  "method": "processSummonInfo",
+  "ret": "void",
+  "args": "class std::basic_istringstream<char,struct std::char_traits<char>,class std::allocator<char> > *",
+  "symbol": "RCharacter_processSummonInfo"
+ },
+ {
+  "class": "RCharacter",
+  "method": "aniStateChange",
+  "ret": "class std::allocator<char> >",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "RCharacter_aniStateChange"
+ },
+ {
+  "class": "RCharacterMgr",
+  "method": "CreateCharacter",
+  "ret": "class RCharacter *",
+  "args": "int,unsigned char,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "RCharacterMgr_CreateCharacter"
+ },
+ {
+  "class": "RCharacterMgr",
+  "method": "RemoveCharacter",
+  "ret": "void",
+  "args": "int",
+  "symbol": "RCharacterMgr_RemoveCharacter"
+ },
+ {
+  "class": "RCharacterMgr",
+  "method": "ProcessObjectMessage",
+  "ret": "void",
+  "args": "int,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "RCharacterMgr_ProcessObjectMessage"
+ },
+ {
+  "class": "RCubeModel",
+  "method": "Init",
+  "ret": "bool",
+  "args": "class RCharacter *,class ClientEnvironment *,class ModelStartInfo *,const struct ObjectProperties &",
+  "symbol": "RCubeModel_Init"
+ },
+ {
+  "class": "RCubeModel",
+  "method": "AddToScene",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RCubeModel_AddToScene"
+ },
+ {
+  "class": "REffect",
+  "method": "Init",
+  "ret": "void",
+  "args": "unsigned int,unsigned int,class ClientEnvironment *",
+  "symbol": "REffect_Init"
+ },
+ {
+  "class": "REffect",
+  "method": "LoadParticle",
+  "ret": "void",
+  "args": "void",
+  "symbol": "REffect_LoadParticle"
+ },
+ {
+  "class": "REffect",
+  "method": "LoadModel",
+  "ret": "void",
+  "args": "void",
+  "symbol": "REffect_LoadModel"
+ },
+ {
+  "class": "REffectMgr",
+  "method": "CreateEffect",
+  "ret": "class REffect *",
+  "args": "unsigned int,class ClientEnvironment *",
+  "symbol": "REffectMgr_CreateEffect"
+ },
+ {
+  "class": "RepresentSetting",
+  "method": "LoadAllSetting",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "RepresentSetting_LoadAllSetting"
+ },
+ {
+  "class": "RepresentSetting",
+  "method": "loadAniData",
+  "ret": "bool",
+  "args": "bool",
+  "symbol": "RepresentSetting_loadAniData"
+ },
+ {
+  "class": "RepresentSetting",
+  "method": "loadUvAnimEffectData",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "RepresentSetting_loadUvAnimEffectData"
+ },
+ {
+  "class": "RepresentSetting",
+  "method": "loadActionAniData",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "RepresentSetting_loadActionAniData"
+ },
+ {
+  "class": "RCharacterAniMetaData",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "RCharacterAniMetaData_LoadFields"
+ },
+ {
+  "class": "RepresentSetting",
+  "method": "loadClientTextNodeData",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "RepresentSetting_loadClientTextNodeData"
+ },
+ {
+  "class": "RNpcMetaData",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "RNpcMetaData_LoadFields"
+ },
+ {
+  "class": "RBuffMetaData",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "RBuffMetaData_LoadFields"
+ },
+ {
+  "class": "REffectMetaData",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "REffectMetaData_LoadFields"
+ },
+ {
+  "class": "RSkillAniMetaData",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "RSkillAniMetaData_LoadFields"
+ },
+ {
+  "class": "RActionAniMetaData",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "RActionAniMetaData_LoadFields"
+ },
+ {
+  "class": "RMissileMetaData",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "RMissileMetaData_LoadFields"
+ },
+ {
+  "class": "RAniStateChange",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "RAniStateChange_LoadFields"
+ },
+ {
+  "class": "RAniWeaponChange",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "RAniWeaponChange_LoadFields"
+ },
+ {
+  "class": "RClientTextNode",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "RClientTextNode_LoadFields"
+ },
+ {
+  "class": "RFashionData",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "RFashionData_LoadFields"
+ },
+ {
+  "class": "RFashionColor",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "RFashionColor_LoadFields"
+ },
+ {
+  "class": "RFashionHairVisible",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "RFashionHairVisible_LoadFields"
+ },
+ {
+  "class": "VipRightDesc",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "VipRightDesc_LoadFields"
+ },
+ {
+  "class": "MoreCheeseDesc",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "MoreCheeseDesc_LoadFields"
+ },
+ {
+  "class": "TaskDesc",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "TaskDesc_LoadFields"
+ },
+ {
+  "class": "MonterMissionTask",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "MonterMissionTask_LoadFields"
+ },
+ {
+  "class": "RTapeNodeMetaData",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "RTapeNodeMetaData_LoadFields"
+ },
+ {
+  "class": "RMeshModel",
+  "method": "updateTextures_impl",
+  "ret": "void",
+  "args": "class irr::scene::IAnimatedMeshSceneNode *,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "RMeshModel_updateTextures_impl"
+ },
+ {
+  "class": "RMeshModel",
+  "method": "updateAnimatedMesh",
+  "ret": "void",
+  "args": "class irr::scene::IAnimatedMesh *",
+  "symbol": "RMeshModel_updateAnimatedMesh"
+ },
+ {
+  "class": "RMeshModel",
+  "method": "BindEffect",
+  "ret": "bool",
+  "args": "class REffect *,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "RMeshModel_BindEffect"
+ },
+ {
+  "class": "RMeshModel",
+  "method": "UpdateRodTexture",
+  "ret": "void",
+  "args": "bool",
+  "symbol": "RMeshModel_UpdateRodTexture"
+ },
+ {
+  "class": "RMeshModel",
+  "method": "checkLoadingHorseBody",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RMeshModel_checkLoadingHorseBody"
+ },
+ {
+  "class": "RMeshModel",
+  "method": "PlayExtModel2",
+  "ret": "void",
+  "args": "struct ExtRepresetModel2 *",
+  "symbol": "RMeshModel_PlayExtModel2"
+ },
+ {
+  "class": "RMeshModel",
+  "method": "NpcPlayElfAction",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "RMeshModel_NpcPlayElfAction"
+ },
+ {
+  "class": "RMeshModel",
+  "method": "Init",
+  "ret": "bool",
+  "args": "class RCharacter *,class ClientEnvironment *,class ModelStartInfo *,const struct ObjectProperties &",
+  "symbol": "RMeshModel_Init"
+ },
+ {
+  "class": "RMissileModel",
+  "method": "Init",
+  "ret": "bool",
+  "args": "class RCharacter *,class ClientEnvironment *,class ModelStartInfo *,const struct ObjectProperties &",
+  "symbol": "RMissileModel_Init"
+ },
+ {
+  "class": "RMissileModel",
+  "method": "AddToScene",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RMissileModel_AddToScene"
+ },
+ {
+  "class": "RModel",
+  "method": "AddToScene",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RModel_AddToScene"
+ },
+ {
+  "class": "RModelMgr",
+  "method": "DebugInfo",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RModelMgr_DebugInfo"
+ },
+ {
+  "class": "RSceneEffectMgr",
+  "method": "PlaySceneEffect",
+  "ret": "unsigned int",
+  "args": "class irr::core::vector3d<float>,unsigned int,class ClientEnvironment *",
+  "symbol": "RSceneEffectMgr_PlaySceneEffect"
+ },
+ {
+  "class": "RPlayAniMgr",
+  "method": "CreateSkillAni",
+  "ret": "class RSkillAni *",
+  "args": "unsigned int,class RCharacter *",
+  "symbol": "RPlayAniMgr_CreateSkillAni"
+ },
+ {
+  "class": "RPlayAniMgr",
+  "method": "CreateActionAni",
+  "ret": "class RActionAni *",
+  "args": "unsigned int,class RCharacter *",
+  "symbol": "RPlayAniMgr_CreateActionAni"
+ },
+ {
+  "class": "RPlayAniMgr",
+  "method": "CreateBeHitAni",
+  "ret": "class RBehitAni *",
+  "args": "unsigned int,class RCharacter *",
+  "symbol": "RPlayAniMgr_CreateBeHitAni"
+ },
+ {
+  "class": "RPlayAniMgr",
+  "method": "CreateHudSkillAni",
+  "ret": "class RHudSkillAni *",
+  "args": "unsigned int,class WieldMeshSceneNode *,bool",
+  "symbol": "RPlayAniMgr_CreateHudSkillAni"
+ },
+ {
+  "class": "RSpriteModel",
+  "method": "Init",
+  "ret": "bool",
+  "args": "class RCharacter *,class ClientEnvironment *,class ModelStartInfo *,const struct ObjectProperties &",
+  "symbol": "RSpriteModel_Init"
+ },
+ {
+  "class": "RSpriteModel",
+  "method": "AddToScene",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RSpriteModel_AddToScene"
+ },
+ {
+  "class": "RUprightSpriteModel",
+  "method": "Init",
+  "ret": "bool",
+  "args": "class RCharacter *,class ClientEnvironment *,class ModelStartInfo *,const struct ObjectProperties &",
+  "symbol": "RUprightSpriteModel_Init"
+ },
+ {
+  "class": "RWieldModel",
+  "method": "Init",
+  "ret": "bool",
+  "args": "class RCharacter *,class ClientEnvironment *,class ModelStartInfo *,const struct ObjectProperties &",
+  "symbol": "RWieldModel_Init"
+ },
+ {
+  "class": "RWieldModel",
+  "method": "AddToScene",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RWieldModel_AddToScene"
+ },
+ {
+  "class": "Camera",
+  "method": "createParticle",
+  "ret": "void",
+  "args": "class irr::video::ITexture *",
+  "symbol": "Camera_createParticle"
+ },
+ {
+  "class": "Camera",
+  "method": "updateRodDanger",
+  "ret": "void",
+  "args": "class irr::scene::IAnimatedMeshSceneNode *,bool",
+  "symbol": "Camera_updateRodDanger"
+ },
+ {
+  "class": "CameraActionMgr",
+  "method": "loadCfg",
+  "ret": "void",
+  "args": "void",
+  "symbol": "CameraActionMgr_loadCfg"
+ },
+ {
+  "class": "TextSceneNode",
+  "method": "UpdateMesh",
+  "ret": "void",
+  "args": "void",
+  "symbol": "TextSceneNode_UpdateMesh"
+ },
+ {
+  "class": "WieldMeshSceneNode",
+  "method": "refreshOffset",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "WieldMeshSceneNode_refreshOffset"
+ },
+ {
+  "class": "WieldMeshSceneNode",
+  "method": "PlaySkillAniById",
+  "ret": "void",
+  "args": "unsigned int",
+  "symbol": "WieldMeshSceneNode_PlaySkillAniById"
+ },
+ {
+  "class": "WieldMeshSceneNode",
+  "method": "PlaySkillAni",
+  "ret": "void",
+  "args": "float,unsigned int,unsigned int,unsigned int,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "WieldMeshSceneNode_PlaySkillAni"
+ },
+ {
+  "class": "WieldMeshSceneNode",
+  "method": "UpdateSkillState",
+  "ret": "void",
+  "args": "void",
+  "symbol": "WieldMeshSceneNode_UpdateSkillState"
+ },
+ {
+  "class": "WieldMeshSceneNode",
+  "method": "PlayHudAnimation",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,bool,float",
+  "symbol": "WieldMeshSceneNode_PlayHudAnimation"
+ },
+ {
+  "class": "TextureSource",
+  "method": "getTextureId",
+  "ret": "unsigned int",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,bool,bool",
+  "symbol": "TextureSource_getTextureId"
+ },
+ {
+  "class": "TextureSource",
+  "method": "generateTexture",
+  "ret": "unsigned int",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,bool",
+  "symbol": "TextureSource_generateTexture"
+ },
+ {
+  "class": "TextureSource",
+  "method": "generateTextureFromMesh",
+  "ret": "class irr::video::ITexture *",
+  "args": "const struct TextureFromMeshParams &",
+  "symbol": "TextureSource_generateTextureFromMesh"
+ },
+ {
+  "class": "TextureSource",
+  "method": "generateImage",
+  "ret": "class irr::video::IImage *",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "TextureSource_generateImage"
+ },
+ {
+  "class": "TextureSource",
+  "method": "generateImagePart",
+  "ret": "bool",
+  "args": "class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class irr::video::IImage *&",
+  "symbol": "TextureSource_generateImagePart"
+ },
+ {
+  "class": "AwardShowHelper",
+  "method": "initAward",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "AwardShowHelper_initAward"
+ },
+ {
+  "class": "AwardShowHelper",
+  "method": "onClickAward",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "AwardShowHelper_onClickAward"
+ },
+ {
+  "class": "BookInfoHelper",
+  "method": "AppendPlayerInfo",
+  "ret": "void",
+  "args": "class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "BookInfoHelper_AppendPlayerInfo"
+ },
+ {
+  "class": "EasyTabCtrl",
+  "method": "AddPanel",
+  "ret": "void",
+  "args": "class CEGUI::Window *,class CEGUI::Window *,int",
+  "symbol": "EasyTabCtrl_AddPanel"
+ },
+ {
+  "class": "InputHelper",
+  "method": "SubMaxStr",
+  "ret": "void",
+  "args": "class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "InputHelper_SubMaxStr"
+ },
+ {
+  "class": "InventoryShowHelper",
+  "method": "onInitItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "InventoryShowHelper_onInitItem"
+ },
+ {
+  "class": "GlobalItemTip",
+  "method": "processMsgVariable",
+  "ret": "void",
+  "args": "class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "GlobalItemTip_processMsgVariable"
+ },
+ {
+  "class": "MultlineEditHelperAndroid",
+  "method": "CleanView",
+  "ret": "void",
+  "args": "void",
+  "symbol": "MultlineEditHelperAndroid_CleanView"
+ },
+ {
+  "class": "MultlineEditHelperAndroid",
+  "method": "ShowMultlineEdit",
+  "ret": "void",
+  "args": "void",
+  "symbol": "MultlineEditHelperAndroid_ShowMultlineEdit"
+ },
+ {
+  "class": "UIHelper",
+  "method": "InitCEGUI",
+  "ret": "bool",
+  "args": "class irr::IrrlichtDevice *",
+  "symbol": "UIHelper_InitCEGUI"
+ },
+ {
+  "class": "WeddingHelper",
+  "method": "initRingConf",
+  "ret": "void",
+  "args": "void",
+  "symbol": "WeddingHelper_initRingConf"
+ },
+ {
+  "class": "AccountBindPhonePage",
+  "method": "checkPhoneNumber",
+  "ret": "bool",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "AccountBindPhonePage_checkPhoneNumber"
+ },
+ {
+  "class": "IDentifyCodePage",
+  "method": "isOkCheckByClient",
+  "ret": "bool",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "IDentifyCodePage_isOkCheckByClient"
+ },
+ {
+  "class": "VerifyRealNameBase",
+  "method": "isOkCheckByClient",
+  "ret": "bool",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "VerifyRealNameBase_isOkCheckByClient"
+ },
+ {
+  "class": "BossCopyNodePage",
+  "method": "SetCopyId",
+  "ret": "void",
+  "args": "int",
+  "symbol": "BossCopyNodePage_SetCopyId"
+ },
+ {
+  "class": "BossCopyNodePage",
+  "method": "loadNormalInfo",
+  "ret": "void",
+  "args": "void",
+  "symbol": "BossCopyNodePage_loadNormalInfo"
+ },
+ {
+  "class": "BossCopyNodePage2",
+  "method": "loadNormalInfo",
+  "ret": "void",
+  "args": "void",
+  "symbol": "BossCopyNodePage2_loadNormalInfo"
+ },
+ {
+  "class": "UniversalMemberPanel",
+  "method": "onMemberInfoFriendClick",
+  "ret": "void",
+  "args": "const class cross_team_member &,bool,int",
+  "symbol": "UniversalMemberPanel_onMemberInfoFriendClick"
+ },
+ {
+  "class": "UniversalTeamPanel",
+  "method": "ProcessSearchTeamRet",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "UniversalTeamPanel_ProcessSearchTeamRet"
+ },
+ {
+  "class": "ChangeNamePanel",
+  "method": "updateCost",
+  "ret": "void",
+  "args": "void",
+  "symbol": "ChangeNamePanel_updateCost"
+ },
+ {
+  "class": "RoleSkinChangeModel",
+  "method": "GetSkinProduct",
+  "ret": "struct RoleSkinProduct",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,int",
+  "symbol": "RoleSkinChangeModel_GetSkinProduct"
+ },
+ {
+  "class": "CraftPage",
+  "method": "onTabButtonsClieckEvent",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "CraftPage_onTabButtonsClieckEvent"
+ },
+ {
+  "class": "CraftPageBase",
+  "method": "loadDataOnList",
+  "ret": "void",
+  "args": "const class std::vector<class CraftPageShow *,class std::allocator<class CraftPageShow *> > &",
+  "symbol": "CraftPageBase_loadDataOnList"
+ },
+ {
+  "class": "EmailNodePage",
+  "method": "onReceiveBtnClick",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "EmailNodePage_onReceiveBtnClick"
+ },
+ {
+  "class": "EmailNodePage",
+  "method": "onInitEmailItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "EmailNodePage_onInitEmailItem"
+ },
+ {
+  "class": "EmailNodePage",
+  "method": "onClickEmailItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "EmailNodePage_onClickEmailItem"
+ },
+ {
+  "class": "EmailNodePage",
+  "method": "onInitRewardItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "EmailNodePage_onInitRewardItem"
+ },
+ {
+  "class": "EmailNodePage",
+  "method": "onClickRewardItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "EmailNodePage_onClickRewardItem"
+ },
+ {
+  "class": "EnchantPage",
+  "method": "initEnchantItem",
+  "ret": "void",
+  "args": "class CEGUI::PushButton *,int,int,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "EnchantPage_initEnchantItem"
+ },
+ {
+  "class": "EnchantPage",
+  "method": "OnSelectEnchantItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "EnchantPage_OnSelectEnchantItem"
+ },
+ {
+  "class": "EvaluateBaseShow",
+  "method": "InitGoodShowItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "EvaluateBaseShow_InitGoodShowItem"
+ },
+ {
+  "class": "EvaluateBaseShow",
+  "method": "InitBadShowItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "EvaluateBaseShow_InitBadShowItem"
+ },
+ {
+  "class": "EvaluatePage",
+  "method": "OnEventInitSelectItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "EvaluatePage_OnEventInitSelectItem"
+ },
+ {
+  "class": "EvaluatePage",
+  "method": "OnEventClickSelectItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "EvaluatePage_OnEventClickSelectItem"
+ },
+ {
+  "class": "HudOperate",
+  "method": "ShowLandCollectBtn",
+  "ret": "void",
+  "args": "bool,bool",
+  "symbol": "HudOperate_ShowLandCollectBtn"
+ },
+ {
+  "class": "HudPage",
+  "method": "OnPackLandDialogOKEvent",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "HudPage_OnPackLandDialogOKEvent"
+ },
+ {
+  "class": "GlobalInvPage",
+  "method": "OnDialogButtonEvent",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "GlobalInvPage_OnDialogButtonEvent"
+ },
+ {
+  "class": "GlobalInvPage",
+  "method": "initGlobalDate",
+  "ret": "void",
+  "args": "void",
+  "symbol": "GlobalInvPage_initGlobalDate"
+ },
+ {
+  "class": "InvPage",
+  "method": "InitArmorPage",
+  "ret": "void",
+  "args": "void",
+  "symbol": "InvPage_InitArmorPage"
+ },
+ {
+  "class": "InvPage",
+  "method": "InitArmorGemAttrItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "InvPage_InitArmorGemAttrItem"
+ },
+ {
+  "class": "InvPage",
+  "method": "LoadDataForArmor",
+  "ret": "void",
+  "args": "void",
+  "symbol": "InvPage_LoadDataForArmor"
+ },
+ {
+  "class": "LoginAwardItem",
+  "method": "onBtnAction",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "LoginAwardItem_onBtnAction"
+ },
+ {
+  "class": "NoticeDataModel",
+  "method": "OnHttpRequestDone",
+  "ret": "void",
+  "args": "struct yy::HttpResponse *",
+  "symbol": "NoticeDataModel_OnHttpRequestDone"
+ },
+ {
+  "class": "NoticeDataModel",
+  "method": "LoadLocalFile",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "NoticeDataModel_LoadLocalFile"
+ },
+ {
+  "class": "NoticeDataModel",
+  "method": "parseNoticeInfo",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "NoticeDataModel_parseNoticeInfo"
+ },
+ {
+  "class": "WelComePage",
+  "method": "TencentLoginAfter",
+  "ret": "void",
+  "args": "void",
+  "symbol": "WelComePage_TencentLoginAfter"
+ },
+ {
+  "class": "WelComePage",
+  "method": "UILAyoutAction",
+  "ret": "void",
+  "args": "void",
+  "symbol": "WelComePage_UILAyoutAction"
+ },
+ {
+  "class": "WelComePage",
+  "method": "OnHttpRequestDone",
+  "ret": "void",
+  "args": "struct yy::HttpResponse *",
+  "symbol": "WelComePage_OnHttpRequestDone"
+ },
+ {
+  "class": "WelComePage",
+  "method": "OnHuaweiConvert",
+  "ret": "void",
+  "args": "int",
+  "symbol": "WelComePage_OnHuaweiConvert"
+ },
+ {
+  "class": "WelComePage",
+  "method": "HotUpdateCallback",
+  "ret": "void",
+  "args": "class CallbackInfo",
+  "symbol": "WelComePage_HotUpdateCallback"
+ },
+ {
+  "class": "MallPanelGiftBox",
+  "method": "updateItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "MallPanelGiftBox_updateItemData"
+ },
+ {
+  "class": "MallPage",
+  "method": "OnHttpRequestDone",
+  "ret": "void",
+  "args": "struct yy::HttpResponse *",
+  "symbol": "MallPage_OnHttpRequestDone"
+ },
+ {
+  "class": "GameNoticePage",
+  "method": "onCliekContent",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "GameNoticePage_onCliekContent"
+ },
+ {
+  "class": "PlayerEquipmentPage",
+  "method": "InitArmorGemAttrItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "PlayerEquipmentPage_InitArmorGemAttrItem"
+ },
+ {
+  "class": "PlayerEquipmentPage",
+  "method": "InitData",
+  "ret": "void",
+  "args": "const class player_detail &,class RCharacter *",
+  "symbol": "PlayerEquipmentPage_InitData"
+ },
+ {
+  "class": "FishRankPage",
+  "method": "updateSelectMatchLevel",
+  "ret": "void",
+  "args": "int",
+  "symbol": "FishRankPage_updateSelectMatchLevel"
+ },
+ {
+  "class": "RecruitPage",
+  "method": "CheckPhoneNumber",
+  "ret": "bool",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "RecruitPage_CheckPhoneNumber"
+ },
+ {
+  "class": "RecruitPage",
+  "method": "OnShareQQEvent",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "RecruitPage_OnShareQQEvent"
+ },
+ {
+  "class": "RecruitPage",
+  "method": "OnShareQZoneEvent",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "RecruitPage_OnShareQZoneEvent"
+ },
+ {
+  "class": "RecruitPage",
+  "method": "OnShareSMSeEvent",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "RecruitPage_OnShareSMSeEvent"
+ },
+ {
+  "class": "PlayerReportPage",
+  "method": "onSubmit",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "PlayerReportPage_onSubmit"
+ },
+ {
+  "class": "PlayerReportPage",
+  "method": "refreshItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "PlayerReportPage_refreshItem"
+ },
+ {
+  "class": "PlayerReportPage",
+  "method": "clickItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "PlayerReportPage_clickItem"
+ },
+ {
+  "class": "ReputationShopPage",
+  "method": "OnDelayLoad",
+  "ret": "void",
+  "args": "void",
+  "symbol": "ReputationShopPage_OnDelayLoad"
+ },
+ {
+  "class": "Reward4399Page",
+  "method": "initAward",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "Reward4399Page_initAward"
+ },
+ {
+  "class": "Reward4399Page",
+  "method": "itemClickAward",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "Reward4399Page_itemClickAward"
+ },
+ {
+  "class": "RoleSelectPage",
+  "method": "processQueueServerMessage",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RoleSelectPage_processQueueServerMessage"
+ },
+ {
+  "class": "SetSecPasswordPage",
+  "method": "CheckPassword",
+  "ret": "bool",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "SetSecPasswordPage_CheckPassword"
+ },
+ {
+  "class": "DungeonMsgArena",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "DungeonMsgArena_LoadFields"
+ },
+ {
+  "class": "FriendRequestPage",
+  "method": "onRequestItemAction",
+  "ret": "bool",
+  "args": "class CEGUI::Window *,bool",
+  "symbol": "FriendRequestPage_onRequestItemAction"
+ },
+ {
+  "class": "FriendRequestPage",
+  "method": "updateItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "FriendRequestPage_updateItemData"
+ },
+ {
+  "class": "DungeonChannelPage",
+  "method": "updateItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "DungeonChannelPage_updateItemData"
+ },
+ {
+  "class": "FriendListPage",
+  "method": "updateItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "FriendListPage_updateItemData"
+ },
+ {
+  "class": "FriendListPage",
+  "method": "updateCallAccount",
+  "ret": "void",
+  "args": "class CEGUI::Window *",
+  "symbol": "FriendListPage_updateCallAccount"
+ },
+ {
+  "class": "MultChannelPage",
+  "method": "updateItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "MultChannelPage_updateItemData"
+ },
+ {
+  "class": "NearbyChannelPage",
+  "method": "updateItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "NearbyChannelPage_updateItemData"
+ },
+ {
+  "class": "privateChatUI",
+  "method": "updatePrivateMessageItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "privateChatUI_updatePrivateMessageItemData"
+ },
+ {
+  "class": "PrivateChannelPage",
+  "method": "InitPrivateUI",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,bool",
+  "symbol": "PrivateChannelPage_InitPrivateUI"
+ },
+ {
+  "class": "PrivateChannelPage",
+  "method": "updateRecentContactsItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "PrivateChannelPage_updateRecentContactsItemData"
+ },
+ {
+  "class": "RecentContactsPage",
+  "method": "updateItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "RecentContactsPage_updateItemData"
+ },
+ {
+  "class": "TeamChannelPage",
+  "method": "updateItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "TeamChannelPage_updateItemData"
+ },
+ {
+  "class": "UniversalFriendListPage",
+  "method": "updateItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "UniversalFriendListPage_updateItemData"
+ },
+ {
+  "class": "VillageChannelPage",
+  "method": "updateItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "VillageChannelPage_updateItemData"
+ },
+ {
+  "class": "DiscipleTabPage",
+  "method": "updateListItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "DiscipleTabPage_updateListItemData"
+ },
+ {
+  "class": "FriendPage",
+  "method": "updateUniversalFriendItem",
+  "ret": "void",
+  "args": "class CEGUI::ListViewCell *,int",
+  "symbol": "FriendPage_updateUniversalFriendItem"
+ },
+ {
+  "class": "FriendPage",
+  "method": "updateRecentFriendItem",
+  "ret": "void",
+  "args": "class CEGUI::ListViewCell *,int",
+  "symbol": "FriendPage_updateRecentFriendItem"
+ },
+ {
+  "class": "FriendPage",
+  "method": "updateItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "FriendPage_updateItemData"
+ },
+ {
+  "class": "FriendPage",
+  "method": "requestUpdateItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "FriendPage_requestUpdateItemData"
+ },
+ {
+  "class": "FriendPage",
+  "method": "onAgreeAddRequestEvent",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "FriendPage_onAgreeAddRequestEvent"
+ },
+ {
+  "class": "FriendPage",
+  "method": "onDisagreeAddRequestEvent",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "FriendPage_onDisagreeAddRequestEvent"
+ },
+ {
+  "class": "MasterTabPage",
+  "method": "RefreshGrowingData",
+  "ret": "void",
+  "args": "void",
+  "symbol": "MasterTabPage_RefreshGrowingData"
+ },
+ {
+  "class": "social_helper_fun",
+  "method": "initRewardItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &,const class std::vector<class TypeAward *,class std::allocator<class TypeAward *> > &",
+  "symbol": "social_helper_fun_initRewardItem"
+ },
+ {
+  "class": "social_helper_fun",
+  "method": "onClickRewardItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &,const class std::vector<class TypeAward *,class std::allocator<class TypeAward *> > &",
+  "symbol": "social_helper_fun_onClickRewardItem"
+ },
+ {
+  "class": "social_helper_fun",
+  "method": "RefreshTheGrowingWin",
+  "ret": "void",
+  "args": "class CEGUI::Window *,int,int",
+  "symbol": "social_helper_fun_RefreshTheGrowingWin"
+ },
+ {
+  "class": "WeddingPage",
+  "method": "CreateWeddingData",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "WeddingPage_CreateWeddingData"
+ },
+ {
+  "class": "WeddingSelectDialog",
+  "method": "updateListItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "WeddingSelectDialog_updateListItemData"
+ },
+ {
+  "class": "WeddingSelectDialog",
+  "method": "ItemClickEvent",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "WeddingSelectDialog_ItemClickEvent"
+ },
+ {
+  "class": "TalkPageLogic",
+  "method": "sendTalkOp",
+  "ret": "void",
+  "args": "int",
+  "symbol": "TalkPageLogic_sendTalkOp"
+ },
+ {
+  "class": "NPCTalkPage",
+  "method": "updatePage",
+  "ret": "void",
+  "args": "void",
+  "symbol": "NPCTalkPage_updatePage"
+ },
+ {
+  "class": "TradeMainPage",
+  "method": "updateTargetTradeItem",
+  "ret": "void",
+  "args": "const class Trade &",
+  "symbol": "TradeMainPage_updateTargetTradeItem"
+ },
+ {
+  "class": "TradeMainPage",
+  "method": "updatePlayerStatus",
+  "ret": "void",
+  "args": "const class Trade &",
+  "symbol": "TradeMainPage_updatePlayerStatus"
+ },
+ {
+  "class": "TradeRecorderPage",
+  "method": "onCreateItem",
+  "ret": "void",
+  "args": "class CEGUI::ListViewCell *",
+  "symbol": "TradeRecorderPage_onCreateItem"
+ },
+ {
+  "class": "SelectGiftLandPage",
+  "method": "onListInitEvent",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "SelectGiftLandPage_onListInitEvent"
+ },
+ {
+  "class": "SelectGiftLandPage",
+  "method": "onListClickEvent",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "SelectGiftLandPage_onListClickEvent"
+ },
+ {
+  "class": "VillageInfoPage",
+  "method": "initVillagerCountItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "VillageInfoPage_initVillagerCountItem"
+ },
+ {
+  "class": "VillagerListPage",
+  "method": "updateItemData",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "VillagerListPage_updateItemData"
+ },
+ {
+  "class": "VillageAltarPag",
+  "method": "onCallTotemBtnClick",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "VillageAltarPag_onCallTotemBtnClick"
+ },
+ {
+  "class": "VillageAltarPag",
+  "method": "onInitTotemItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "VillageAltarPag_onInitTotemItem"
+ },
+ {
+  "class": "VillageAltarPag",
+  "method": "onClickTotemItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "VillageAltarPag_onClickTotemItem"
+ },
+ {
+  "class": "VillageAltarPag",
+  "method": "onInitTotemOfferItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "VillageAltarPag_onInitTotemOfferItem"
+ },
+ {
+  "class": "VillageAltarPag",
+  "method": "onClickTotemOfferItem",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "VillageAltarPag_onClickTotemOfferItem"
+ },
+ {
+  "class": "NewTreasurePage",
+  "method": "onBossCopyDetailRefresh",
+  "ret": "bool",
+  "args": "const class CEGUI::EventArgs &",
+  "symbol": "NewTreasurePage_onBossCopyDetailRefresh"
+ },
+ {
+  "class": "WorldMapPage",
+  "method": "downloadMapFile",
+  "ret": "bool",
+  "args": "int",
+  "symbol": "WorldMapPage_downloadMapFile"
+ },
+ {
+  "class": "MapDownloadCallback",
+  "method": "onSucc",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,bool",
+  "symbol": "MapDownloadCallback_onSucc"
+ },
+ {
+  "class": "WorldMapPage",
+  "method": "onVillageDataOutTime",
+  "ret": "int",
+  "args": "float",
+  "symbol": "WorldMapPage_onVillageDataOutTime"
+ },
+ {
+  "class": "RastarProgressBar",
+  "method": "setCurValue",
+  "ret": "void",
+  "args": "float,float,float",
+  "symbol": "RastarProgressBar_setCurValue"
+ },
+ {
+  "class": "EmojiInputView",
+  "method": "ChangeToEmojiImageSet",
+  "ret": "void",
+  "args": "class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "EmojiInputView_ChangeToEmojiImageSet"
+ },
+ {
+  "class": "InventoryReceiverNew",
+  "method": "RefreshItems",
+  "ret": "void",
+  "args": "void",
+  "symbol": "InventoryReceiverNew_RefreshItems"
+ },
+ {
+  "class": "InventoryReceiverNew",
+  "method": "layoutItemWidgets",
+  "ret": "void",
+  "args": "void",
+  "symbol": "InventoryReceiverNew_layoutItemWidgets"
+ },
+ {
+  "class": "InventoryReceiverNew",
+  "method": "fitItemList",
+  "ret": "void",
+  "args": "void",
+  "symbol": "InventoryReceiverNew_fitItemList"
+ },
+ {
+  "class": "LandgraveEditorView",
+  "method": "SetNextRotation",
+  "ret": "void",
+  "args": "void",
+  "symbol": "LandgraveEditorView_SetNextRotation"
+ },
+ {
+  "class": "StatusBar",
+  "method": "InitItemViews",
+  "ret": "bool",
+  "args": "int,const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &,int,enum E_STATUS_BAR_DIRECTION",
+  "symbol": "StatusBar_InitItemViews"
+ },
+ {
+  "class": "YYUserDefaults",
+  "method": "readFile",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "YYUserDefaults_readFile"
+ },
+ {
+  "class": "DebugUtil",
+  "method": "PrintMemory",
+  "ret": "void",
+  "args": "unsigned char *,int",
+  "symbol": "DebugUtil_PrintMemory"
+ },
+ {
+  "class": "FileUtil",
+  "method": "DeletePath",
+  "ret": "bool",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "FileUtil_DeletePath"
+ },
+ {
+  "class": "ImageUtil",
+  "method": "WriteImageToBuffer",
+  "ret": "bool",
+  "args": "class irr::video::IImage *,class yy::yyBuffer &",
+  "symbol": "ImageUtil_WriteImageToBuffer"
+ },
+ {
+  "class": "SqliteUtil",
+  "method": "PrimaryKey",
+  "ret": "__int64",
+  "args": "class yy::DB &,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "SqliteUtil_PrimaryKey"
+ },
+ {
+  "class": "SqliteUtil",
+  "method": "Delete",
+  "ret": "bool",
+  "args": "class yy::DB &,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "SqliteUtil_Delete"
+ },
+ {
+  "class": "SqliteUtil",
+  "method": "DeleteAll",
+  "ret": "bool",
+  "args": "class yy::DB &,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "SqliteUtil_DeleteAll"
+ },
+ {
+  "class": "SqliteUtil",
+  "method": "ExecSQL",
+  "ret": "bool",
+  "args": "class yy::DB &,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "SqliteUtil_ExecSQL"
+ },
+ {
+  "class": "SqliteUtil",
+  "method": "OpenDatabase",
+  "ret": "bool",
+  "args": "class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class yy::DB &",
+  "symbol": "SqliteUtil_OpenDatabase"
+ },
+ {
+  "class": "SqliteUtil",
+  "method": "Close",
+  "ret": "bool",
+  "args": "class yy::DB &",
+  "symbol": "SqliteUtil_Close"
+ },
+ {
+  "class": "SqliteUtil",
+  "method": "DropTable",
+  "ret": "bool",
+  "args": "class yy::DB &,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "SqliteUtil_DropTable"
+ },
+ {
+  "class": "SqliteUtil",
+  "method": "RecordCount",
+  "ret": "__int64",
+  "args": "class yy::DB &,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "SqliteUtil_RecordCount"
+ },
+ {
+  "class": "IrrAssimpImport",
+  "method": "LoadAniConfig",
+  "ret": "void",
+  "args": "void",
+  "symbol": "IrrAssimpImport_LoadAniConfig"
+ },
+ {
+  "class": "IrrAssimpImport",
+  "method": "createMesh",
+  "ret": "class irr::scene::IAnimatedMesh *",
+  "args": "class irr::io::IReadFile *",
+  "symbol": "IrrAssimpImport_createMesh"
+ },
+ {
+  "class": "AchievementManager",
+  "method": "LoadConfig",
+  "ret": "void",
+  "args": "void",
+  "symbol": "AchievementManager_LoadConfig"
+ },
+ {
+  "class": "AchievementManager",
+  "method": "parseLimitTime",
+  "ret": "void",
+  "args": "class IAchievement *,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "AchievementManager_parseLimitTime"
+ },
+ {
+  "class": "AchievementManager",
+  "method": "parseActiveTime",
+  "ret": "void",
+  "args": "class IAchievement *,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "AchievementManager_parseActiveTime"
+ },
+ {
+  "class": "AntiAddictionMgr",
+  "method": "init",
+  "ret": "void",
+  "args": "void",
+  "symbol": "AntiAddictionMgr_init"
+ },
+ {
+  "class": "AntiAddictionMgr",
+  "method": "loadProtectTime",
+  "ret": "void",
+  "args": "void",
+  "symbol": "AntiAddictionMgr_loadProtectTime"
+ },
+ {
+  "class": "ArenaConfigMgr",
+  "method": "loadNibelungenConf",
+  "ret": "void",
+  "args": "void",
+  "symbol": "ArenaConfigMgr_loadNibelungenConf"
+ },
+ {
+  "class": "NibelungeInstanceConf",
+  "method": "UpdateNextNoticeTime",
+  "ret": "void",
+  "args": "__int64",
+  "symbol": "NibelungeInstanceConf_UpdateNextNoticeTime"
+ },
+ {
+  "class": "AwardManager",
+  "method": "GetAward",
+  "ret": "class AwardList *",
+  "args": "int",
+  "symbol": "AwardManager_GetAward"
+ },
+ {
+  "class": "AwardList",
+  "method": "LoadFields",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "AwardList_LoadFields"
+ },
+ {
+  "class": "BlessConfig",
+  "method": "Init",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "BlessConfig_Init"
+ },
+ {
+  "class": "BlessConfigManager",
+  "method": "LoadBlessConfig",
+  "ret": "void",
+  "args": "void",
+  "symbol": "BlessConfigManager_LoadBlessConfig"
+ },
+ {
+  "class": "CardConfigMgr",
+  "method": "init",
+  "ret": "void",
+  "args": "void",
+  "symbol": "CardConfigMgr_init"
+ },
+ {
+  "class": "ClientEnvironment",
+  "method": "getActiveObjects",
+  "ret": "void",
+  "args": "class irr::core::vector3d<float>,float,class std::vector<struct DistanceSortedActiveObject,class std::allocator<struct DistanceSortedActiveObject> > &,bool",
+  "symbol": "ClientEnvironment_getActiveObjects"
+ },
+ {
+  "class": "CraftDefinition",
+  "method": "deSerialize",
+  "ret": "class CraftDefinition *",
+  "args": "class std::basic_istream<char,struct std::char_traits<char> > &",
+  "symbol": "CraftDefinition_deSerialize"
+ },
+ {
+  "class": "CCraftDefManager",
+  "method": "getCraftResult",
+  "ret": "bool",
+  "args": "struct CraftInput &,struct CraftOutput &,bool,class IItemDefManager *",
+  "symbol": "CCraftDefManager_getCraftResult"
+ },
+ {
+  "class": "ElfConfigMgr",
+  "method": "loadElfEquipSettings",
+  "ret": "void",
+  "args": "void",
+  "symbol": "ElfConfigMgr_loadElfEquipSettings"
+ },
+ {
+  "class": "ElfConfigMgr",
+  "method": "loadElfEquipSuitSettings",
+  "ret": "void",
+  "args": "void",
+  "symbol": "ElfConfigMgr_loadElfEquipSuitSettings"
+ },
+ {
+  "class": "ElfConfigMgr",
+  "method": "loadElfEquipStrengthenSettngs",
+  "ret": "void",
+  "args": "void",
+  "symbol": "ElfConfigMgr_loadElfEquipStrengthenSettngs"
+ },
+ {
+  "class": "ElfConfigMgr",
+  "method": "loadBaseSettings",
+  "ret": "void",
+  "args": "void",
+  "symbol": "ElfConfigMgr_loadBaseSettings"
+ },
+ {
+  "class": "ElfData",
+  "method": "IsAdult",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "ElfData_IsAdult"
+ },
+ {
+  "class": "Environment",
+  "method": "addPlayer",
+  "ret": "void",
+  "args": "class Player *",
+  "symbol": "Environment_addPlayer"
+ },
+ {
+  "class": "Environment",
+  "method": "removePlayerByUID",
+  "ret": "void",
+  "args": "int",
+  "symbol": "Environment_removePlayerByUID"
+ },
+ {
+  "class": "EquipUnlockMgr",
+  "method": "loadFields",
+  "ret": "void",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "EquipUnlockMgr_loadFields"
+ },
+ {
+  "class": "FashionCollectionMgr",
+  "method": "loadConfig",
+  "ret": "void",
+  "args": "void",
+  "symbol": "FashionCollectionMgr_loadConfig"
+ },
+ {
+  "class": "FileCache",
+  "method": "loadByPath",
+  "ret": "bool",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,class std::basic_ostream<char,struct std::char_traits<char> > &",
+  "symbol": "FileCache_loadByPath"
+ },
+ {
+  "class": "FileCache",
+  "method": "updateByPath",
+  "ret": "bool",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "FileCache_updateByPath"
+ },
+ {
+  "class": "fs",
+  "method": "GetDirListing",
+  "ret": "class std::allocator<struct fs::DirListNode> >",
+  "args": "class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "fs_GetDirListing"
+ },
+ {
+  "class": "fs",
+  "method": "RecursiveDelete",
+  "ret": "bool",
+  "args": "class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "fs_RecursiveDelete"
+ },
+ {
+  "class": "fs",
+  "method": "DeletePaths",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "fs_DeletePaths"
+ },
+ {
+  "class": "fs",
+  "method": "RecursiveDeleteContent",
+  "ret": "bool",
+  "args": "class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "fs_RecursiveDeleteContent"
+ },
+ {
+  "class": "fs",
+  "method": "CopyFileContents",
+  "ret": "bool",
+  "args": "class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "fs_CopyFileContents"
+ },
+ {
+  "class": "FlyMoveControl",
+  "method": "initSnakePath",
+  "ret": "void",
+  "args": "void",
+  "symbol": "FlyMoveControl_initSnakePath"
+ },
+ {
+  "class": "FlyMoveControl",
+  "method": "SetLeviathanMoveParams",
+  "ret": "void",
+  "args": "const class irr::core::vector3d<float> &,const class irr::core::vector3d<float> &,float,__int64,bool",
+  "symbol": "FlyMoveControl_SetLeviathanMoveParams"
+ },
+ {
+  "class": "GuardConfigManager",
+  "method": "loadGuardConfig",
+  "ret": "void",
+  "args": "void",
+  "symbol": "GuardConfigManager_loadGuardConfig"
+ },
+ {
+  "class": "WorkFacory",
+  "method": "Deserialize",
+  "ret": "class GWork::WorkBase *",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "WorkFacory_Deserialize"
+ },
+ {
+  "class": "Sequence",
+  "method": "parseParam",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "Sequence_parseParam"
+ },
+ {
+  "class": "Together",
+  "method": "parseParam",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "Together_parseParam"
+ },
+ {
+  "class": "Delay",
+  "method": "parseParam",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "Delay_parseParam"
+ },
+ {
+  "class": "GuiBanner",
+  "method": "parseParam",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "GuiBanner_parseParam"
+ },
+ {
+  "class": "NodeMoveBy",
+  "method": "parseParam",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "NodeMoveBy_parseParam"
+ },
+ {
+  "class": "NodeRotateBy",
+  "method": "parseParam",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "NodeRotateBy_parseParam"
+ },
+ {
+  "class": "HelpMedia",
+  "method": "createHelpMediaConf",
+  "ret": "void",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "HelpMedia_createHelpMediaConf"
+ },
+ {
+  "class": "Inventory",
+  "method": "deSerialize",
+  "ret": "void",
+  "args": "class std::basic_istream<char,struct std::char_traits<char> > &",
+  "symbol": "Inventory_deSerialize"
+ },
+ {
+  "class": "ItemStack",
+  "method": "itemFits",
+  "ret": "bool",
+  "args": "const class ItemStack &,class ItemStack *,class IItemDefManager *",
+  "symbol": "ItemStack_itemFits"
+ },
+ {
+  "class": "ItemStack",
+  "method": "deSerializeAttribute",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ItemStack_deSerializeAttribute"
+ },
+ {
+  "class": "ItemStack",
+  "method": "deSerializePetData",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ItemStack_deSerializePetData"
+ },
+ {
+  "class": "ItemStack",
+  "method": "deSerializeBluePrint",
+  "ret": "void",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "ItemStack_deSerializeBluePrint"
+ },
+ {
+  "class": "ItemStack",
+  "method": "freeSpace",
+  "ret": "unsigned short",
+  "args": "class IItemDefManager *",
+  "symbol": "ItemStack_freeSpace"
+ },
+ {
+  "class": "IUpdateAction",
+  "method": "clientApply",
+  "ret": "void",
+  "args": "class InventoryManager *,class IGameDef *",
+  "symbol": "IUpdateAction_clientApply"
+ },
+ {
+  "class": "IDropAction",
+  "method": "apply",
+  "ret": "void",
+  "args": "class InventoryManager *,class Player *,class IGameDef *",
+  "symbol": "IDropAction_apply"
+ },
+ {
+  "class": "IDeleteAction",
+  "method": "apply",
+  "ret": "void",
+  "args": "class InventoryManager *,class Player *,class IGameDef *",
+  "symbol": "IDeleteAction_apply"
+ },
+ {
+  "class": "ICraftAction",
+  "method": "clientApply",
+  "ret": "void",
+  "args": "class InventoryManager *,class IGameDef *",
+  "symbol": "ICraftAction_clientApply"
+ },
+ {
+  "class": "InventoryLocation",
+  "method": "deSerialize",
+  "ret": "void",
+  "args": "class std::basic_istream<char,struct std::char_traits<char> > &",
+  "symbol": "InventoryLocation_deSerialize"
+ },
+ {
+  "class": "IUpdateAction",
+  "method": "apply",
+  "ret": "void",
+  "args": "class InventoryManager *,class Player *,class IGameDef *",
+  "symbol": "IUpdateAction_apply"
+ },
+ {
+  "class": "IslandConfManager",
+  "method": "loadIslandConf",
+  "ret": "void",
+  "args": "void",
+  "symbol": "IslandConfManager_loadIslandConf"
+ },
+ {
+  "class": "IslandConfManager",
+  "method": "PosInIsland",
+  "ret": "bool",
+  "args": "int,class irr::core::vector3d<float>",
+  "symbol": "IslandConfManager_PosInIsland"
+ },
+ {
+  "class": "IslandConfManager",
+  "method": "checkPosInIsland",
+  "ret": "void",
+  "args": "void",
+  "symbol": "IslandConfManager_checkPosInIsland"
+ },
+ {
+  "class": "CItemDefManager",
+  "method": "createClientCachedDirect",
+  "ret": "struct CItemDefManager::ClientCached *",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,class IGameDef *",
+  "symbol": "CItemDefManager_createClientCachedDirect"
+ },
+ {
+  "class": "CItemDefManager",
+  "method": "getClientCached",
+  "ret": "struct CItemDefManager::ClientCached *",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,class IGameDef *",
+  "symbol": "CItemDefManager_getClientCached"
+ },
+ {
+  "class": "CItemDefManager",
+  "method": "registerItem",
+  "ret": "void",
+  "args": "const struct ItemDefinition &",
+  "symbol": "CItemDefManager_registerItem"
+ },
+ {
+  "class": "Map",
+  "method": "setNode",
+  "ret": "void",
+  "args": "const class irr::core::vector3d<short> &,const struct MapNode &",
+  "symbol": "Map_setNode"
+ },
+ {
+  "class": "Map",
+  "method": "dump",
+  "ret": "void",
+  "args": "class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "Map_dump"
+ },
+ {
+  "class": "Map",
+  "method": "ClientUnlodBlock",
+  "ret": "void",
+  "args": "float,float,class std::vector<class irr::core::vector3d<short>,class std::allocator<class irr::core::vector3d<short> > > *",
+  "symbol": "Map_ClientUnlodBlock"
+ },
+ {
+  "class": "Map",
+  "method": "getNodeMetadata",
+  "ret": "class NodeMetadata *",
+  "args": "const class irr::core::vector3d<short> &",
+  "symbol": "Map_getNodeMetadata"
+ },
+ {
+  "class": "Map",
+  "method": "setNodeMetadata",
+  "ret": "bool",
+  "args": "const class irr::core::vector3d<short> &,class NodeMetadata *",
+  "symbol": "Map_setNodeMetadata"
+ },
+ {
+  "class": "Map",
+  "method": "removeNodeMetadata",
+  "ret": "void",
+  "args": "const class irr::core::vector3d<short> &",
+  "symbol": "Map_removeNodeMetadata"
+ },
+ {
+  "class": "Map",
+  "method": "getNodeTimer",
+  "ret": "class NodeTimer",
+  "args": "const class irr::core::vector3d<short> &",
+  "symbol": "Map_getNodeTimer"
+ },
+ {
+  "class": "Map",
+  "method": "setNodeTimer",
+  "ret": "void",
+  "args": "const class irr::core::vector3d<short> &,const class NodeTimer &",
+  "symbol": "Map_setNodeTimer"
+ },
+ {
+  "class": "Map",
+  "method": "removeNodeTimer",
+  "ret": "void",
+  "args": "const class irr::core::vector3d<short> &",
+  "symbol": "Map_removeNodeTimer"
+ },
+ {
+  "class": "MapBlock",
+  "method": "deSerialize",
+  "ret": "void",
+  "args": "class std::basic_istream<char,struct std::char_traits<char> > &,unsigned char,bool",
+  "symbol": "MapBlock_deSerialize"
+ },
+ {
+  "class": "MapBlock",
+  "method": "deSerializeNetworkSpecific",
+  "ret": "void",
+  "args": "class std::basic_istream<char,struct std::char_traits<char> > &",
+  "symbol": "MapBlock_deSerializeNetworkSpecific"
+ },
+ {
+  "class": "MapSector",
+  "method": "insertBlock",
+  "ret": "void",
+  "args": "class MapBlock *",
+  "symbol": "MapSector_insertBlock"
+ },
+ {
+  "class": "MapSector",
+  "method": "insertBlockIfNotExist",
+  "ret": "bool",
+  "args": "class MapBlock *",
+  "symbol": "MapSector_insertBlockIfNotExist"
+ },
+ {
+  "class": "MapPackManager",
+  "method": "TryPack",
+  "ret": "bool",
+  "args": "struct MapPackManager::MapPackEntity *",
+  "symbol": "MapPackManager_TryPack"
+ },
+ {
+  "class": "MeteoriteEventConfManager",
+  "method": "loadMeteoriteEventConf",
+  "ret": "void",
+  "args": "void",
+  "symbol": "MeteoriteEventConfManager_loadMeteoriteEventConf"
+ },
+ {
+  "class": "MountFlyWorldData",
+  "method": "LoadFields",
+  "ret": "void",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "MountFlyWorldData_LoadFields"
+ },
+ {
+  "class": "MountFetterMgr",
+  "method": "init",
+  "ret": "void",
+  "args": "void",
+  "symbol": "MountFetterMgr_init"
+ },
+ {
+  "class": "CommonTips",
+  "method": "GetParamTips",
+  "ret": "class std::allocator<char> > &",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "CommonTips_GetParamTips"
+ },
+ {
+  "class": "MultiWorldConfig",
+  "method": "GetWorldInfo",
+  "ret": "const class MultiWorldInfo *",
+  "args": "int",
+  "symbol": "MultiWorldConfig_GetWorldInfo"
+ },
+ {
+  "class": "MultiWorldConfig",
+  "method": "GetWorldInfoByType",
+  "ret": "const class MultiWorldInfo *",
+  "args": "int",
+  "symbol": "MultiWorldConfig_GetWorldInfoByType"
+ },
+ {
+  "class": "MultiWorldConfig",
+  "method": "GetWorldTypeInfo",
+  "ret": "const class MultiWorldTypeInfo *",
+  "args": "int",
+  "symbol": "MultiWorldConfig_GetWorldTypeInfo"
+ },
+ {
+  "class": "MultiWorldConfig",
+  "method": "GetWorldTypeInfoByWorldId",
+  "ret": "const class MultiWorldTypeInfo *",
+  "args": "int",
+  "symbol": "MultiWorldConfig_GetWorldTypeInfoByWorldId"
+ },
+ {
+  "class": "MultiWorldConfig",
+  "method": "UpdateWorldTypeConfig",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "MultiWorldConfig_UpdateWorldTypeConfig"
+ },
+ {
+  "class": "NcCraftManager",
+  "method": "loadCraftItemTable",
+  "ret": "void",
+  "args": "void",
+  "symbol": "NcCraftManager_loadCraftItemTable"
+ },
+ {
+  "class": "QueueConnectorThread",
+  "method": "resolveHost",
+  "ret": "class std::allocator<char> >",
+  "args": "void",
+  "symbol": "QueueConnectorThread_resolveHost"
+ },
+ {
+  "class": "QueueConnectorThread",
+  "method": "Thread",
+  "ret": "void *",
+  "args": "void",
+  "symbol": "QueueConnectorThread_Thread"
+ },
+ {
+  "class": "QueueConnectorThread",
+  "method": "recvMessageFromServer",
+  "ret": "void",
+  "args": "void",
+  "symbol": "QueueConnectorThread_recvMessageFromServer"
+ },
+ {
+  "class": "QueueConnectorThread",
+  "method": "parseMessages",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "QueueConnectorThread_parseMessages"
+ },
+ {
+  "class": "TCPClient",
+  "method": "Connect",
+  "ret": "int",
+  "args": "const char *,int,int",
+  "symbol": "TCPClient_Connect"
+ },
+ {
+  "class": "TCPClient",
+  "method": "Send",
+  "ret": "int",
+  "args": "const char *,int",
+  "symbol": "TCPClient_Send"
+ },
+ {
+  "class": "TCPClient",
+  "method": "Recv",
+  "ret": "int",
+  "args": "char *,int",
+  "symbol": "TCPClient_Recv"
+ },
+ {
+  "class": "TCPClient",
+  "method": "MyGetAddrInfo",
+  "ret": "struct addrinfo *",
+  "args": "const char *,const char *,bool",
+  "symbol": "TCPClient_MyGetAddrInfo"
+ },
+ {
+  "class": "TCPClient",
+  "method": "getAddrInfo",
+  "ret": "bool",
+  "args": "const char *,char *",
+  "symbol": "TCPClient_getAddrInfo"
+ },
+ {
+  "class": "CNodeDefManager",
+  "method": "allocateId",
+  "ret": "unsigned short",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "CNodeDefManager_allocateId"
+ },
+ {
+  "class": "CNodeDefManager",
+  "method": "set",
+  "ret": "unsigned short",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,const struct ContentFeatures &",
+  "symbol": "CNodeDefManager_set"
+ },
+ {
+  "class": "CNodeDefManager",
+  "method": "updateFixedNameIdMapping",
+  "ret": "bool",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,unsigned short",
+  "symbol": "CNodeDefManager_updateFixedNameIdMapping"
+ },
+ {
+  "class": "CNodeDefManager",
+  "method": "updateContentFeaturesMesh",
+  "ret": "bool",
+  "args": "class IGameDef *,class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >",
+  "symbol": "CNodeDefManager_updateContentFeaturesMesh"
+ },
+ {
+  "class": "CNodeDefManager",
+  "method": "updateTextures",
+  "ret": "void",
+  "args": "class IGameDef *,void (__cdecl *",
+  "symbol": "CNodeDefManager_updateTextures"
+ },
+ {
+  "class": "CNodeDefManager",
+  "method": "deSerialize",
+  "ret": "void",
+  "args": "class std::basic_istream<char,struct std::char_traits<char> > &",
+  "symbol": "CNodeDefManager_deSerialize"
+ },
+ {
+  "class": "CNodeDefManager",
+  "method": "getIdFromResolveInfo",
+  "ret": "bool",
+  "args": "struct NodeResolveInfo *,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,unsigned short,unsigned short &",
+  "symbol": "CNodeDefManager_getIdFromResolveInfo"
+ },
+ {
+  "class": "CNodeDefManager",
+  "method": "getIdsFromResolveInfo",
+  "ret": "bool",
+  "args": "struct NodeResolveInfo *,class std::vector<unsigned short,class std::allocator<unsigned short> > &",
+  "symbol": "CNodeDefManager_getIdsFromResolveInfo"
+ },
+ {
+  "class": "NodeMetadataList",
+  "method": "deSerialize",
+  "ret": "void",
+  "args": "class std::basic_istream<char,struct std::char_traits<char> > &,class IGameDef *",
+  "symbol": "NodeMetadataList_deSerialize"
+ },
+ {
+  "class": "NodeMetadataList",
+  "method": "deSerializeMapPack",
+  "ret": "void",
+  "args": "class std::basic_istream<char,struct std::char_traits<char> > &,class IGameDef *",
+  "symbol": "NodeMetadataList_deSerializeMapPack"
+ },
+ {
+  "class": "NodeTimerList",
+  "method": "deSerialize",
+  "ret": "void",
+  "args": "class std::basic_istream<char,struct std::char_traits<char> > &,unsigned char",
+  "symbol": "NodeTimerList_deSerialize"
+ },
+ {
+  "class": "NpcTalkMgr",
+  "method": "Init",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "NpcTalkMgr_Init"
+ },
+ {
+  "class": "PetConfigManager",
+  "method": "GetMaxPetHp",
+  "ret": "int",
+  "args": "class pet_data *",
+  "symbol": "PetConfigManager_GetMaxPetHp"
+ },
+ {
+  "class": "PetConfigManager",
+  "method": "loadPetLevelConfig",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PetConfigManager_loadPetLevelConfig"
+ },
+ {
+  "class": "PetConfigManager",
+  "method": "loadPetBaseConfig",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PetConfigManager_loadPetBaseConfig"
+ },
+ {
+  "class": "PetConfigManager",
+  "method": "loadPetFenceUnlockConfig",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PetConfigManager_loadPetFenceUnlockConfig"
+ },
+ {
+  "class": "PetPveConfigManager",
+  "method": "loadPetPveFetter",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PetPveConfigManager_loadPetPveFetter"
+ },
+ {
+  "class": "PetPveConfigManager",
+  "method": "loadPetPveItem",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PetPveConfigManager_loadPetPveItem"
+ },
+ {
+  "class": "PetPveConfigManager",
+  "method": "loadPetPveShop",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PetPveConfigManager_loadPetPveShop"
+ },
+ {
+  "class": "PetPveConfigManager",
+  "method": "loadPetPvePos",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PetPveConfigManager_loadPetPvePos"
+ },
+ {
+  "class": "PetPveConfigManager",
+  "method": "loadPetPveRefreshShop",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PetPveConfigManager_loadPetPveRefreshShop"
+ },
+ {
+  "class": "PetPveConfigManager",
+  "method": "loadPetPveSeasonRankAward",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PetPveConfigManager_loadPetPveSeasonRankAward"
+ },
+ {
+  "class": "PetPveConfigManager",
+  "method": "loadPetPveBase",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PetPveConfigManager_loadPetPveBase"
+ },
+ {
+  "class": "PetPveConfigManager",
+  "method": "loadPetPveLayer",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PetPveConfigManager_loadPetPveLayer"
+ },
+ {
+  "class": "PetPveConfigManager",
+  "method": "loadPePvetNpc",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PetPveConfigManager_loadPePvetNpc"
+ },
+ {
+  "class": "PhotoGraphActiviteConfig",
+  "method": "Init",
+  "ret": "bool",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "PhotoGraphActiviteConfig_Init"
+ },
+ {
+  "class": "porting",
+  "method": "event_handler",
+  "ret": "int",
+  "args": "unsigned long",
+  "symbol": "porting_event_handler"
+ },
+ {
+  "class": "porting",
+  "method": "initializePaths",
+  "ret": "void",
+  "args": "void",
+  "symbol": "porting_initializePaths"
+ },
+ {
+  "class": "PrivateLandConfigMgr",
+  "method": "loadPrivateLandBase",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PrivateLandConfigMgr_loadPrivateLandBase"
+ },
+ {
+  "class": "PrivateLandConfigMgr",
+  "method": "loadPrivateLandLevle",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PrivateLandConfigMgr_loadPrivateLandLevle"
+ },
+ {
+  "class": "PrivateLandConfigMgr",
+  "method": "loadPrivateLandOutScene",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PrivateLandConfigMgr_loadPrivateLandOutScene"
+ },
+ {
+  "class": "PrivateLandConfigMgr",
+  "method": "loadPrivateLandMusic",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PrivateLandConfigMgr_loadPrivateLandMusic"
+ },
+ {
+  "class": "PrivateLandConfigMgr",
+  "method": "loadPrivateLandWeather",
+  "ret": "void",
+  "args": "void",
+  "symbol": "PrivateLandConfigMgr_loadPrivateLandWeather"
+ },
+ {
+  "class": "RandShopConfigMgr",
+  "method": "loadSettings",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RandShopConfigMgr_loadSettings"
+ },
+ {
+  "class": "RecommendedCfgMgr",
+  "method": "operateDisplayWeight",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RecommendedCfgMgr_operateDisplayWeight"
+ },
+ {
+  "class": "RecommendedCfgMgr",
+  "method": "operateIfDisplay",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RecommendedCfgMgr_operateIfDisplay"
+ },
+ {
+  "class": "RecommendedCfgMgr",
+  "method": "loadRecommendedData",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RecommendedCfgMgr_loadRecommendedData"
+ },
+ {
+  "class": "ReputationShopData",
+  "method": "LoadFields",
+  "ret": "void",
+  "args": "const class std::vector<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> >,class std::allocator<class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > > > &",
+  "symbol": "ReputationShopData_LoadFields"
+ },
+ {
+  "class": "ReputationShopMgr",
+  "method": "loadConfigs",
+  "ret": "void",
+  "args": "void",
+  "symbol": "ReputationShopMgr_loadConfigs"
+ },
+ {
+  "class": "RoleVariableMgr",
+  "method": "readTableConfig",
+  "ret": "void",
+  "args": "void",
+  "symbol": "RoleVariableMgr_readTableConfig"
+ },
+ {
+  "class": "Settings",
+  "method": "checkNameValid",
+  "ret": "bool",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "Settings_checkNameValid"
+ },
+ {
+  "class": "Settings",
+  "method": "checkValueValid",
+  "ret": "bool",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "Settings_checkValueValid"
+ },
+ {
+  "class": "Settings",
+  "method": "updateConfigFile",
+  "ret": "bool",
+  "args": "const char *",
+  "symbol": "Settings_updateConfigFile"
+ },
+ {
+  "class": "StatManager",
+  "method": "readFile",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "StatManager_readFile"
+ },
+ {
+  "class": "Base32",
+  "method": "StrToBase32",
+  "ret": "class std::allocator<char> >",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,bool",
+  "symbol": "Base32_StrToBase32"
+ },
+ {
+  "class": "CryptoUtil",
+  "method": "AESEncryptData",
+  "ret": "bool",
+  "args": "const void *,int,void *,int *,class CryptoPP::CipherModeFinalTemplate_CipherHolder<class CryptoPP::BlockCipherFinal<0,class CryptoPP::Rijndael::Enc>,class CryptoPP::ECB_OneWay> &",
+  "symbol": "CryptoUtil_AESEncryptData"
+ },
+ {
+  "class": "CryptoUtil",
+  "method": "AESDecryptData",
+  "ret": "bool",
+  "args": "const void *,int,void *,int *,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "CryptoUtil_AESDecryptData"
+ },
+ {
+  "class": "CryptoUtil",
+  "method": "HMAC_SHA1",
+  "ret": "class std::allocator<char> >",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &,const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "CryptoUtil_HMAC_SHA1"
+ },
+ {
+  "class": "CryptoUtil",
+  "method": "Base64Encode",
+  "ret": "class std::allocator<char> >",
+  "args": "const class std::basic_string<char,struct std::char_traits<char>,class std::allocator<char> > &",
+  "symbol": "CryptoUtil_Base64Encode"
+ },
+ {
+  "class": "PointedThing",
+  "method": "deSerialize",
+  "ret": "bool",
+  "args": "class std::basic_istream<char,struct std::char_traits<char> > &",
+  "symbol": "PointedThing_deSerialize"
+ },
+ {
+  "class": "TimeTaker",
+  "method": "stop",
+  "ret": "unsigned int",
+  "args": "bool",
+  "symbol": "TimeTaker_stop"
+ },
+ {
+  "class": "WorldServerGroupConfig",
+  "method": "ApplyFilter",
+  "ret": "void",
+  "args": "int,bool",
+  "symbol": "WorldServerGroupConfig_ApplyFilter"
+ },
+ {
+  "class": "WorldServerGroupConfig",
+  "method": "UpdateConfig",
+  "ret": "bool",
+  "args": "void",
+  "symbol": "WorldServerGroupConfig_UpdateConfig"
+ }
+]

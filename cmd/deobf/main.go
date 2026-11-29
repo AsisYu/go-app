@@ -33,7 +33,10 @@ func main() {
 		log.Printf("执行中断（预期）: %v", firstLine(err.Error()))
 	}
 
-	callRe := regexp.MustCompile(`a0_0x[0-9a-f]+\((-?0x[0-9a-f]+)(?:,(-?0x[0-9a-f]+))?\)`)
+	// 通用模式：解码调用 + 任意数量的 +'...' 字符串拼接
+	callRe := regexp.MustCompile(
+		`(?:a0_0x[0-9a-f]+|_0x[0-9a-f]+)\(\s*-?0x[0-9a-f]+\s*(?:,\s*-?0x[0-9a-f]+\s*)?\)` +
+			`(?:\s*\+\s*["'][^"']{0,20}["'])*`)
 	seen := map[string]string{}
 	for _, m := range callRe.FindAllStringSubmatch(src, -1) {
 		expr := m[0]
