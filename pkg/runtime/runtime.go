@@ -287,5 +287,9 @@ func (l *Loader) decrypt(raw, key []byte, sp SignedPayload) ([]byte, error) {
 	if sp.KeyRef != "" && ref != sp.KeyRef {
 		return nil, fmt.Errorf("%w: keyref mismatch", ErrDecrypt)
 	}
-	return decryptAEAD(raw, key, ref)
+	plain, err := decryptAEAD(raw, key, ref)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrDecrypt, err)
+	}
+	return plain, nil
 }
