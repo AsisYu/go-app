@@ -29,6 +29,10 @@ type server struct {
 
 	mu       sync.RWMutex
 	sessions map[string]*sessionState
+
+	// bindings 模拟服务端业务状态：凭据哈希 -> 已绑定的服务器。
+	// 真实系统里这是数据库查询，这里用内存表 + 预置数据演示。
+	bindings map[string]string
 }
 
 type sessionState struct {
@@ -92,6 +96,10 @@ func main() {
 		sealer:   sealer,
 		opener:   opener,
 		sessions: make(map[string]*sessionState),
+		bindings: map[string]string{
+			// demo 凭据 -> 已绑定到 server-a。请求别的服务器必须被拒绝。
+			lease.SubjectHash("demo-card-key"): "server-a",
+		},
 	}
 
 	log.Printf("public key: %s", signer.PublicKeyB64())
@@ -182,12 +190,21 @@ func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 关键：binding 必须由服务端权威决定，不能采信客户端传入值。
+	// 客户端说「我绑在 srv-a」只是请求，服务端查自己的业务状态后
+	// 才能写入租约。否则客户端自证清白，绑定校验形同虚设。
+	boundServer, err := s.resolveBoundServer(req.Subject, req.BindServer)
+	if err != nil {
+		writeJSON(w, 409, map[string]string{"error": err.Error()})
+		return
+	}
+
 	g := lease.Grant{
 		BuildID:      req.BuildID,
 		ClientVersion: req.ClientVer,
 		Subject:      lease.SubjectHash(req.Subject),
 		DeviceID:     req.DeviceID,
-		BindServer:   req.BindServer,
+		BindServer:   boundServer,
 		KeyVersion:   active.Version,
 		// 把服务端临时公钥编码进租约，客户端验签后即可使用
 		EphemeralPub: base64.RawURLEncoding.EncodeToString(srvPair.Public[:]),
@@ -212,6 +229,31 @@ func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
 		Lease:     signed,
 		ServerPub: base64.RawURLEncoding.EncodeToString(srvPair.Public[:]),
 	})
+}
+
+// resolveBoundServer 按服务端权威状态决定绑定的服务器。
+//
+// 规则：
+//   - 凭据未绑定过：首次绑定，接受请求值并登记
+//   - 已绑定且与请求一致：放行
+//   - 已绑定但与请求不一致：拒绝（ErrBindMismatch）
+//
+// 这样客户端无法通过「谎报 bind_server」换取别的服务器权限。
+func (s *server) resolveBoundServer(subject, requested string) (string, error) {
+	sh := lease.SubjectHash(subject)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	existing, ok := s.bindings[sh]
+	if !ok {
+		s.bindings[sh] = requested
+		return requested, nil
+	}
+	if existing != requested {
+		return "", fmt.Errorf("%w: subject already bound to %q", lease.ErrBindMismatch, existing)
+	}
+	return existing, nil
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

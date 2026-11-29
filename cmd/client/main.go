@@ -56,7 +56,14 @@ func main() {
 		"client_pub":    clientPub,
 		"capabilities":  []string{"general", "chat"},
 	}
-	resp := must(httpGetJSON(*base+"/issue", reqBody))
+	resp, status, err := httpPostJSON(*base+"/issue", reqBody)
+	if err != nil {
+		log.Fatalf("[3] 请求失败: %v", err)
+	}
+	if status != http.StatusOK {
+		// 服务端明确拒绝了请求（如绑定冲突）。原样上报原因。
+		log.Fatalf("[3] 服务端拒绝 (%d): %v", status, resp["error"])
+	}
 
 	// 4. 校验租约签名与绑定项 —— 先验签，后使用
 	var signed lease.Signed
@@ -126,11 +133,16 @@ func main() {
 }
 
 func httpGetJSON(url string, body any) (map[string]any, error) {
+	out, _, err := httpPostJSON(url, body)
+	return out, err
+}
+
+func httpPostJSON(url string, body any) (map[string]any, int, error) {
 	var rdr io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		rdr = bytes.NewReader(b)
 	}
@@ -140,7 +152,7 @@ func httpGetJSON(url string, body any) (map[string]any, error) {
 	}
 	req, err := http.NewRequest(method, url, rdr)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -148,14 +160,12 @@ func httpGetJSON(url string, body any) (map[string]any, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer resp.Body.Close()
 	out := map[string]any{}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out)
+	return out, resp.StatusCode, nil
 }
 
 func must(v map[string]any, err error) map[string]any {
