@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -14,6 +15,8 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	protoa "github.com/AsisYu/go-app/pkg/protect/a"
 
 	"github.com/AsisYu/go-app/pkg/envelope"
 	"github.com/AsisYu/go-app/pkg/keystore"
@@ -30,6 +33,10 @@ type server struct {
 
 	mu       sync.RWMutex
 	sessions map[string]*sessionState
+
+	// activeKey 是当前用于加密下发内容的密钥。
+	// 与 keystore 的活动版本保持同步。
+	activeKey *keystore.Entry
 
 	// bindings 模拟服务端业务状态：凭据哈希 -> 已绑定的服务器。
 	// 真实系统里这是数据库查询，这里用内存表 + 预置数据演示。
@@ -96,6 +103,7 @@ func main() {
 	}
 
 	s := &server{
+		activeKey: active,
 		signer:   signer,
 		keys:     ks,
 		sealer:   sealer,
@@ -116,6 +124,8 @@ func main() {
 	mux.HandleFunc("/keys", s.handleKeys)
 	mux.HandleFunc("/rotate", s.handleRotate)
 	mux.HandleFunc("/bundle", s.handleBundle)
+	mux.HandleFunc("/program", s.handleProgram)
+	mux.HandleFunc("/program/key", s.handleProgramKey)
 	log.Fatal(http.ListenAndServe(*addr, mux))
 }
 
@@ -147,7 +157,7 @@ func (s *server) handleRotate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.mu.Lock()
-	s.sealer, s.opener = sealer, opener
+	s.sealer, s.opener, s.activeKey = sealer, opener, e
 	s.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"rotated_to": e.Version})
 }
@@ -346,3 +356,154 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 var _ = fmt.Sprintf
 var _ = ed25519.PublicKeySize
+
+// ────────────────────────────────────────────────────────────────
+// /program：下发加密并签名的原程序
+//   /program/key：下发对应的解密密钥
+// ────────────────────────────────────────────────────────────────
+
+// programStore 保存本次会话应下发的密文（真实实现应存数据库）。
+type programStore struct {
+	Cipher    []byte
+	KeyRef    string
+	Source    string // 明文字节数，仅用于日志
+	IssuedAt  int64
+}
+
+var storedPrograms sync.Map // sessionID -> *programStore
+
+// programSource 是下发的「业务逻辑」。真实场景是从库里按用户/版本挑一份。
+const programSource = `// 由服务端下发的业务逻辑。磁盘上的加载器里没有任何这段代码。
+hostLog("info", "业务逻辑开始");
+
+// 调用宿主提供的函数
+var g = hostCall("greet", "loader");
+hostLog("info", "" + g);
+
+var total = hostCall("sum", 1, 2, 3, 4, 5);
+hostLog("info", "sum = " + total);
+
+// 时间来源由宿主控制，脚本无法自己伪造
+var t = hostNow();
+hostLog("info", "host time(ms) = " + t);
+
+// 一个简单的业务计算
+var primes = [];
+for (var n = 2; n < 50; n++) {
+  var p = true;
+  for (var d = 2; d * d <= n; d++) {
+    if (n % d === 0) { p = false; break; }
+  }
+  if (p) primes.push(n);
+}
+hostLog("info", "primes < 50: " + primes.join(","));
+
+hostLog("info", "业务逻辑结束");
+`
+
+func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		DeviceID string   `json:"device_id"`
+		BuildID  string   `json:"build_id"`
+		Nonce    string   `json:"nonce"`
+		Caps     []string `json:"caps"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "bad request"})
+		return
+	}
+	if req.DeviceID == "" || req.Nonce == "" {
+		writeJSON(w, 400, map[string]string{"error": "missing fields"})
+		return
+	}
+
+	// 取当前活动的密钥（密文用它能解开）
+	s.mu.RLock()
+	active := s.activeKey
+	s.mu.RUnlock()
+	if active == nil {
+		writeJSON(w, 503, map[string]string{"error": "no active key"})
+		return
+	}
+
+	// 每次下发都用新的 salt/nonce，同一脚本两次下发密文不同
+	enc := protoa.New()
+	p, err := enc.PackWith(active.Key, []byte(programSource), "program/main", nil)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+
+	// 签名：Ed25519 over 原始密文字节（先签名后分发）
+	sig := s.signer.SignRaw(p.Cipher)
+
+	sid := lease.SubjectHash(req.DeviceID + req.Nonce)
+	storedPrograms.Store(sid, &programStore{
+		Cipher:   p.Cipher,
+		KeyRef:   p.KeyRef,
+		Source:   fmt.Sprint(len(programSource)),
+		IssuedAt: time.Now().Unix(),
+	})
+
+	log.Printf("下发程序 %s: 明文 %s 字节 → 密文 %d 字节, keyRef=%s",
+		sid[:12], fmt.Sprint(len(programSource)), len(p.Cipher), p.KeyRef)
+
+	writeJSON(w, 200, map[string]any{
+		"payload":    base64.RawURLEncoding.EncodeToString(p.Cipher),
+		"signature":  base64.RawURLEncoding.EncodeToString(sig),
+		"key_ref":    p.KeyRef,
+		"not_after":  time.Now().Add(10 * time.Minute).Unix(),
+		"session_id": sid,
+	})
+}
+
+func (s *server) handleProgramKey(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		KeyRef  string `json:"key_ref"`
+		Payload string `json:"payload"`
+		DeviceID string `json:"device_id"`
+		BuildID  string `json:"build_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "bad request"})
+		return
+	}
+
+	s.mu.RLock()
+	active := s.activeKey
+	s.mu.RUnlock()
+	if active == nil {
+		writeJSON(w, 503, map[string]string{"error": "no active key"})
+		return
+	}
+
+	// 校验 KeyRef 与请求体摘要是否匹配某个已下发程序，
+	// 防止用别人的载荷来换取密钥。
+	want, _ := base64.RawURLEncoding.DecodeString(req.Payload)
+	found := false
+	storedPrograms.Range(func(k, v any) bool {
+		ps := v.(*programStore)
+		if ps.KeyRef == req.KeyRef && bytes.Equal(ps.Cipher, want) {
+			found = true
+			return false
+		}
+		return true
+	})
+	if !found {
+		writeJSON(w, 403, map[string]string{"error": "payload not issued by this server"})
+		return
+	}
+
+	writeJSON(w, 200, map[string]any{
+		"key":      base64.RawURLEncoding.EncodeToString(active.Key),
+		"not_after": time.Now().Add(10 * time.Minute).Unix(),
+	})
+}

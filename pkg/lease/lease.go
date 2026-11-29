@@ -173,6 +173,25 @@ func (v *Verifier) Verify(s Signed, exp Expect, now time.Time) (Grant, error) {
 	return g, nil
 }
 
+// VerifyRaw 对任意原始字节验签。
+//
+// 用途：runtime 包需要验证「下发载荷」而非「租约」，但复用同一对密钥。
+// 签名语义与 Verify 一致：Ed25519 over 原始字节。
+func (v *Verifier) VerifyRaw(payload, signature []byte) error {
+	if len(signature) != ed25519.SignatureSize {
+		return fmt.Errorf("%w: signature length %d", ErrSignatureInvalid, len(signature))
+	}
+	if !ed25519.Verify(v.pub, payload, signature) {
+		return ErrSignatureInvalid
+	}
+	return nil
+}
+
+// SignRaw 对任意原始字节签名。仅在服务端使用。
+func (s *Signer) SignRaw(payload []byte) []byte {
+	return ed25519.Sign(s.priv, payload)
+}
+
 // SubjectHash 把卡密等敏感凭证转成不可逆标识，避免在租约里存明文。
 func SubjectHash(secret string) string {
 	sum := sha256.Sum256([]byte(secret))
