@@ -192,3 +192,23 @@ go test ./pkg/envelope -bench . -benchmem -run=^$
 ## License
 
 MIT
+---
+
+## EXE 保护框架（A+B）
+
+除传输加密外，本仓库还提供 EXE 自身的保护框架：
+
+| 维度 | 作用 | 实现 |
+|---|---|---|
+| A | 载荷加密，exe 里没有明文数据 | `pkg/protect/a` |
+| B1 | 直通执行 + 跳转表扰动 | `pkg/protect/b/b1` |
+| B2 | 控制流平坦化 + 不透明谓词 | `pkg/protect/b/b2` |
+| B3 | 完整指令集 VM（骨架） | `pkg/protect/b/b3` |
+
+详见 [PROTECT.md](PROTECT.md)。快速体验：
+
+```bash
+go run ./cmd/packer -in examples/hello/payload.txt \
+    -out examples/hello/payload_gen.go -go -vm 1
+NVPROTECT_MASTER=<打印出的密钥> go run ./examples/hello
+```

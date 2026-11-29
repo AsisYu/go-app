@@ -1,0 +1,12 @@
+// 这是被保护的业务载荷示例。
+// 实际使用时可以是脚本、配置、规则集或任意字节。
+// 打包后它在 exe 里以密文形式存在，密钥运行时才获取。
+
+function main() {
+  const deadline = Date.now() + 60000;
+  let processed = 0;
+  while (Date.now() < deadline) {
+    processed++;
+  }
+  return { processed, ok: true };
+}
