@@ -1,0 +1,58 @@
+{
+ "authorized_servers": [
+  "4399x64"
+ ],
+ "authorized_service_ids": [
+  1,
+  8,
+  9,
+  12
+ ],
+ "bound_server": "4399x64",
+ "build_id": "bld_20261029_f56b3a15",
+ "card_activated_at": "2026-11-28 14:50:23",
+ "card_expires_at": 1795935023,
+ "card_status": "已激活",
+ "client_version": "6.35",
+ "device_id": "FB408B8E766AAD5FCCD28D1AD176C8C4C1A93CFCC85A55946B6D23CCBBAF31FF",
+ "expires_at": 1795867101,
+ "game_version": "game-202610",
+ "issued_at": 1795866201,
+ "nonce": "Hg9c5I22xhMdnvUQdbxkNOkPTAFRfFzBeZePPgoGzmM",
+ "protocol_version": 4,
+ "services": [
+  {
+   "allowed_game_servers": null,
+   "decrypt_key": "3YApW3Lk4U07KphzjRuWEGmFz7PQgoRh_2sftAt2NOU",
+   "key_version": 2,
+   "server_name": "4399x64",
+   "service_id": 1,
+   "service_name": "常用"
+  },
+  {
+   "allowed_game_servers": null,
+   "decrypt_key": "fOS5Zr_zrMFpPsBYdlsMMk0JB2vS9D6ejFgMbllyX1Q",
+   "key_version": 2,
+   "server_name": "4399x64",
+   "service_id": 8,
+   "service_name": "上号"
+  },
+  {
+   "allowed_game_servers": null,
+   "decrypt_key": "J25RkSwg6feRiv4OCCz16yNf8MWhIN6vwRURKIq4Yaw",
+   "key_version": 2,
+   "server_name": "4399x64",
+   "service_id": 9,
+   "service_name": "搬箱"
+  },
+  {
+   "allowed_game_servers": null,
+   "decrypt_key": "OFSKM__IGK8fkn9FByQ9xh5uJxQ5H9v4sQHK554-IiE",
+   "key_version": 2,
+   "server_name": "4399x64",
+   "service_id": 12,
+   "service_name": "喊话"
+  }
+ ],
+ "session_id": "6ucZo7BaOhK8japvbuKblwrEwHYkLogzMn4nIo_OK_s"
+}
