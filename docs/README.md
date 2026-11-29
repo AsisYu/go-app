@@ -13,6 +13,16 @@
 | [protocol/client-arch.md](protocol/client-arch.md) | 客户端架构、PyInstaller/PyArmor 保护层分析与失效点 |
 | [protocol/features.md](protocol/features.md) | 13 项功能需求清单与自研实现思路 |
 
+### 逆向成果（新增）
+
+| 文档 | 内容 |
+|---|---|
+| [reverse/PLAYBOOK.md](reverse/PLAYBOOK.md) | **完整复盘**：密钥获取 → 信封解密 → 混淆还原 → 功能复刻 |
+| [reverse/symbols.md](reverse/symbols.md) | **310 个游戏引擎符号**，按功能分类 |
+| [reverse/offsets.md](reverse/offsets.md) | 173 个偏移常量（已求值） |
+| [reverse/game_symbols.json](reverse/game_symbols.json) | 符号原始数据 |
+| [reverse/scripts/](reverse/scripts/) | 已解混淆的 3 个脚本（约 750KB） |
+
 ### 过程记录
 
 | 文档 | 内容 |
