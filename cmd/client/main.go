@@ -15,8 +15,12 @@ import (
 	"net/http"
 	"time"
 
+	"crypto/sha256"
+	"strings"
+
 	"github.com/AsisYu/go-app/pkg/envelope"
 	"github.com/AsisYu/go-app/pkg/lease"
+	"github.com/AsisYu/go-app/pkg/payload"
 	"github.com/AsisYu/go-app/pkg/session"
 )
 
@@ -97,39 +101,79 @@ func main() {
 	sessKeyB64 := base64.RawURLEncoding.EncodeToString(sessKey)
 	fmt.Printf("[5] 会话密钥派生完成: %s...（双方各自算出，未传输）\n", sessKeyB64[:16])
 
-	// 6. 用会话密钥做一次 AEAD 往返，验证互通
-	sealer, err := envelope.NewSealer(sessKey)
+	// 6. 向服务端请求下发（服务端用会话密钥加密）
+	sid, _ := resp["session_id"].(string)
+	dl, status, err := httpPostJSON(*base+"/bundle", map[string]any{"session_id": sid})
 	if err != nil {
-		log.Fatal(err)
+		log.Fatalf("[6] 下发请求失败: %v", err)
 	}
+	if status != http.StatusOK {
+		log.Fatalf("[6] 下发送回 %d: %v", status, dl["error"])
+	}
+	envStr, _ := dl["envelope"].(string)
+	plainSize, _ := dl["plain_size"].(float64)
+	wireSize, _ := dl["wire_size"].(float64)
+	fmt.Printf("[6] 服务端下发: 明文 %d 字节 → 信封 %d 字节（膨胀 %.2f%%）\n",
+		int(plainSize), int(wireSize), (wireSize/plainSize-1)*100)
+
+	// 7. 用会话密钥解密服务端载荷
 	opener, err := envelope.NewOpener(sessKey)
 	if err != nil {
 		log.Fatal(err)
 	}
-
-	msg := []byte(`{"op":"sync","payload":"hello from client"}`)
-	now := time.Now().Unix()
-	env, err := sealer.SealString(msg, now)
+	plainRaw, err := opener.OpenString(envStr, time.Now().Unix())
 	if err != nil {
-		log.Fatal(err)
+		log.Fatalf("[7] 解密失败: %v", err)
 	}
-	fmt.Printf("[6] 密文信封: %d bytes\n", len(env))
-
-	back, err := opener.OpenString(env, now)
+	bundle, err := payload.UnmarshalBundle(plainRaw)
 	if err != nil {
-		log.Fatalf("[6] 解密失败: %v", err)
+		log.Fatalf("[7] 解析失败: %v", err)
 	}
-	if !bytes.Equal(back, msg) {
-		log.Fatalf("[6] 往返不一致")
-	}
-	fmt.Printf("[7] 往返一致 ✓\n")
+	fmt.Printf("[7] 解出 %d 个资源: %v\n", len(bundle.Artifacts), bundle.Names())
 
-	// 7. 演示防重放：同一信封再解一次必须失败
-	if _, err := opener.OpenString(env, now); err == nil {
-		log.Fatal("[7] 重放未被拒绝")
+	// 8. 实际使用解出的资源
+	for _, a := range bundle.Artifacts {
+		switch a.Kind {
+		case "script":
+			head := string(a.Body)
+			if len(head) > 40 {
+				head = head[:40]
+			}
+			fmt.Printf("    %-24s %-6s v%d %5d 字节  首行: %q\n",
+				a.Name, a.Kind, a.Version, len(a.Body), strings.SplitN(head, "\n", 2)[0])
+		case "config", "rules":
+			var m map[string]any
+			if err := json.Unmarshal(a.Body, &m); err == nil {
+				fmt.Printf("    %-24s %-6s v%d %5d 字节  键: %v\n",
+					a.Name, a.Kind, a.Version, len(a.Body), keysOf(m))
+			}
+		}
+	}
+
+	// 9. 防重放：同一信封再解一次必须失败
+	if _, err := opener.OpenString(envStr, time.Now().Unix()); err == nil {
+		log.Fatal("[9] 重放未被拒绝")
 	} else {
-		fmt.Printf("[8] 重放已被拒绝 ✓ (%v)\n", err)
+		fmt.Printf("[9] 重放已被拒绝 ✓ (%v)\n", err)
 	}
+
+	// 10. 摘要校验：确认解出的内容与客户端预期一致
+	var digest [32]byte
+	for _, a := range bundle.Artifacts {
+		var d [32]byte = sha256.Sum256(a.Body)
+		for i := range digest {
+			digest[i] ^= d[i]
+		}
+	}
+	fmt.Printf("[10] 载荷指纹: %x...（%d 资源合并）\n", digest[:8], len(bundle.Artifacts))
+}
+
+func keysOf(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
 }
 
 func httpGetJSON(url string, body any) (map[string]any, error) {

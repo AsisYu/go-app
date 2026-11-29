@@ -18,6 +18,7 @@ import (
 	"github.com/AsisYu/go-app/pkg/envelope"
 	"github.com/AsisYu/go-app/pkg/keystore"
 	"github.com/AsisYu/go-app/pkg/lease"
+	"github.com/AsisYu/go-app/pkg/payload"
 	"github.com/AsisYu/go-app/pkg/session"
 )
 
@@ -36,8 +37,11 @@ type server struct {
 }
 
 type sessionState struct {
+	SID       string
 	Pair      *session.Pair
-	Envelope  []byte // 会话密钥，用于加密响应体
+	SessionKey []byte   // 会话密钥：用于加密向该客户端下发的数据
+	Caps      map[string]bool
+	BuildID   string
 	ExpiresAt time.Time
 }
 
@@ -52,8 +56,9 @@ type issueReq struct {
 }
 
 type issueResp struct {
-	Lease   lease.Signed `json:"lease"`
-	ServerPub string     `json:"server_pub"` // base64url, 服务端临时公钥
+	Lease     lease.Signed `json:"lease"`
+	ServerPub string       `json:"server_pub"` // base64url, 服务端临时公钥
+	SessionID string       `json:"session_id"`
 	// 客户端用 ECDH(自身私钥, server_pub) 派生出的密钥解密后续响应。
 	// 该密钥不出现在响应里——服务端与客户端各自算出。
 }
@@ -110,6 +115,7 @@ func main() {
 	mux.HandleFunc("/issue", s.handleIssue)
 	mux.HandleFunc("/keys", s.handleKeys)
 	mux.HandleFunc("/rotate", s.handleRotate)
+	mux.HandleFunc("/bundle", s.handleBundle)
 	log.Fatal(http.ListenAndServe(*addr, mux))
 }
 
@@ -217,17 +223,92 @@ func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sid := lease.SubjectHash(req.DeviceID + req.ClientPub)
+	caps := make(map[string]bool, len(req.Capabilities))
+	for _, c := range req.Capabilities {
+		caps[c] = true
+	}
+
 	s.mu.Lock()
 	s.sessions[sid] = &sessionState{
-		Pair:      srvPair,
-		Envelope:  sessKey,
-		ExpiresAt: now.Add(900 * time.Second),
+		SID:        sid,
+		Pair:       srvPair,
+		SessionKey: sessKey,
+		Caps:       caps,
+		BuildID:    req.BuildID,
+		ExpiresAt:  now.Add(900 * time.Second),
 	}
 	s.mu.Unlock()
 
 	writeJSON(w, 200, issueResp{
 		Lease:     signed,
 		ServerPub: base64.RawURLEncoding.EncodeToString(srvPair.Public[:]),
+		SessionID: sid,
+	})
+}
+
+// handleBundle 是真正的"服务端下发"：按会话密钥加密业务载荷。
+//
+// 流程与客户端严格对称：
+//   POST /bundle {session_id, nonce}
+//   → 服务端查会话，按授权能力过滤载荷
+//   → 用会话密钥 + 新盐 + 新 nonce 加密
+//   → 回 {envelope: base64}
+//
+// 盐与 nonce 由服务端生成并放进信封头部，客户端无需预先知道。
+func (s *server) handleBundle(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "bad request"})
+		return
+	}
+
+	s.mu.RLock()
+	st, ok := s.sessions[req.SessionID]
+	s.mu.RUnlock()
+	if !ok {
+		writeJSON(w, 401, map[string]string{"error": "unknown session"})
+		return
+	}
+	if time.Now().After(st.ExpiresAt) {
+		writeJSON(w, 401, map[string]string{"error": "session expired"})
+		return
+	}
+
+	// 按授权能力过滤：客户端只拿到它有权拿的那部分
+	bundle := payload.Sample().FilterBy(st.Caps)
+	bundle.BuildID = st.BuildID
+	bundle.IssuedAt = time.Now().Unix()
+	raw, err := bundle.Marshal()
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "marshal failed"})
+		return
+	}
+
+	sealer, err := envelope.NewSealer(st.SessionKey)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	env, err := sealer.SealString(raw, time.Now().Unix())
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+
+	log.Printf("下发 %s: %d 资源 %v，明文 %d 字节 → 信封 %d 字节",
+		req.SessionID[:12], len(bundle.Artifacts), bundle.Names(), len(raw), len(env))
+
+	writeJSON(w, 200, map[string]any{
+		"envelope":   env,
+		"artifacts":  bundle.Names(),
+		"plain_size": len(raw),
+		"wire_size":  len(env),
 	})
 }
 

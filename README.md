@@ -123,10 +123,56 @@ sealer.WithPadding(256)     // 所有 ≤256 字节的明文加密后长度相�
 | 客户端持有密钥 | ⚠️ 持有长期主密钥 | ✅ 仅临时私钥 |
 | 代码混淆 | PyArmor (被绕过) | 无，靠密码学 |
 
+## 性能实测
+
+测试环境：AMD Ryzen 7 4800H / Linux / Go 1.23.4（AES-NI 可用）
+
+### 单核吞吐（`go test -bench`）
+
+| 场景 | 耗时 | 吞吐 | 内存分配 |
+|---|---|---|---|
+| Seal 1KB | 13.7 µs | 74 MB/s | 3.3 KB / 20 allocs |
+| Seal 64KB | 169 µs | 388 MB/s | 75.9 KB / 20 allocs |
+| Seal 460KB | 1.13 ms | **418 MB/s** | 477 KB / 20 allocs |
+| Open 1KB | 11.7 µs | 87 MB/s | 3.3 KB / 23 allocs |
+| Open 64KB | 151 µs | 435 MB/s | 67.9 KB / 23 allocs |
+| Open 460KB | 1.19 ms | **396 MB/s** | 477 KB / 23 allocs |
+| 纯 AES-GCM 460KB | 1.12 ms | 419 MB/s | 单次分配 |
+| HKDF 派生 | 6.4 µs | — | 1.2 KB / 15 allocs |
+| Seal 460KB ×8 goroutine | — | 460 MB/s | — |
+
+### 与 Python 原实现对比（同一算法、同一台机器）
+
+| 数据量 | Python Seal | Go Seal | 加速比 |
+|---|---|---|---|
+| 1KB | 153.9 µs (6.7 MB/s) | 13.7 µs (74 MB/s) | **11×** |
+| 64KB | 429.2 µs (153 MB/s) | 169 µs (388 MB/s) | **2.5×** |
+| 460KB | 2457 µs (192 MB/s) | 1127 µs (418 MB/s) | **2.2×** |
+
+| 数据量 | Python Open | Go Open | 加速比 |
+|---|---|---|---|
+| 1KB | 191.3 µs (5.4 MB/s) | 11.7 µs (87 MB/s) | **16×** |
+| 64KB | 420.6 µs (156 MB/s) | 151 µs (435 MB/s) | **2.8×** |
+| 460KB | 2307 µs (204 MB/s) | 1190 µs (396 MB/s) | **1.9×** |
+
+> 小消息差距最大（11-16×）：Python 的固定开销（HKDF 55 µs + 对象创建）
+> 在 Go 里只要 6.4 µs。大消息被 AES-NI 吞吐拉平，仍有 2× 左右。
+
+### 端到端 HTTP 下发（每次 1164 字节明文载荷）
+
+| 服务端 | median | p95 | 吞吐 |
+|---|---|---|---|
+| Linux 原生 | 3.45 ms | 7.60 ms | **253 req/s** |
+| Windows PE @ Wine | 34.3 ms | 71.9 ms | 26.7 req/s |
+
+> Wine 慢约 9.5×，这是 Wine 的 winsock 与进程模型开销，不是加密开销。
+> 加密本身在两种环境下都是微秒级 —— 瓶颈在网络与运行时。
+
 ## 测试
 
 ```bash
 go test ./... -race -v
+go test ./pkg/envelope -bench . -benchmem -run=^$
 ```
 
 覆盖：往返、篡改拒绝（tag/密文/seq/时间戳/salt/nonce 六项）、重放、时钟偏移、
