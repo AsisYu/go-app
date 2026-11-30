@@ -31,10 +31,57 @@ rpc.exports = {
 };
 console.log("✓ RPC 就绪");
 
+// ── 带重试的 attach（应对游戏早期页面保护未就绪）──
+function attachRetry(addr, callbacks, name, tries) {
+  var n = tries || 5;
+  function attempt(k) {
+    try {
+      Interceptor.attach(addr, callbacks);
+      console.log("  ✓ " + name + " @ " + addr);
+      return true;
+    } catch(e) {
+      if (k < n) {
+        setTimeout(function(){ attempt(k+1); }, 1000);
+      } else {
+        console.log("  ✗ " + name + ": " + e.message);
+      }
+    }
+    return false;
+  }
+  attempt(0);
+}
+
+
+
+// ═══ 冷却监控/清零（反汇编语义 2026-11-30）═══
+// canSendWorldChatNow: this+0x248 → 内层
+//   +0x1f0 = 剩余冷却秒数   +0x50c = 剩余次数
+var GLOBAL_CLEAR = false;
+var canChatAddr = A(0xaf725c);
+attachRetry(canChatAddr, {
+  onEnter: function(args) {
+    try {
+      var inner = args[0].add(0x248);
+      var st = inner;
+      var cd = st.add(0x1f0).readS32();
+      var cnt = st.add(0x50c).readS32();
+      if (cd > 0 || cnt <= 0) {
+        console.log("[冷却] 秒=" + cd + " 次=" + cnt +
+                    (GLOBAL_CLEAR ? " → 清零" : ""));
+        if (GLOBAL_CLEAR) {
+          st.add(0x1f0).writeS32(0);
+          st.add(0x50c).writeS32(99);
+        }
+      }
+    } catch(e) {}
+  }
+}, "冷却监控");
+
+rpc.exports.setclear = function(v) { GLOBAL_CLEAR = v; return v; };
+
+
 // ── 1. 抓 MultChannelPage（保护式挂载）──
-try {
-  var probe = A(FN.updateItem).readByteArray(4);
-  Interceptor.attach(A(FN.updateItem), {
+attachRetry(A(FN.updateItem), {
   onEnter: function(a) {
     if (!S.page || S.page !== a[0]) {
       S.page = a[0];
@@ -48,14 +95,10 @@ try {
       }
     }
   }
-  });
-  console.log("✓ updateItem hook");
-} catch(e) {
-  console.log("⚠ updateItem 不可挂: " + e.message + "（可能尚未加载/未进世界）");
-}
+}, "updateItem");
 
 // ── 2. 抓 sender（备用路径）──
-Interceptor.attach(A(FN.sendText), {
+attachRetry(A(FN.sendText), {
   onEnter: function(a) {
     if (!S.sender || S.sender !== a[0]) {
       S.sender = a[0];
@@ -73,8 +116,7 @@ Interceptor.attach(A(FN.sendText), {
       console.log("[消息 #" + S.sent + "] type=" + a[2].toInt32() + " \"" + msg + "\"");
     } catch(e) {}
   }
-});
-console.log("✓ sendText hook");
+}, "sendText");
 
 // ── 3. 引擎链状态（定期检查）──
 function refreshEngine() {

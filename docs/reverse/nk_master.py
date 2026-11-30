@@ -27,6 +27,7 @@ print("""
 命令:
   st                    状态
   send <文本> [type]    主动发消息
+  clear on|off          冷却清零开关
   q                     退出
 """)
 while True:
@@ -44,5 +45,9 @@ while True:
         text = parts[1]
         t = int(parts[2]) if len(parts) > 2 else 0
         print("  →", json.dumps(api.send(text, t), ensure_ascii=False))
+    elif line == 'clear on':
+        print("  →", api.setclear(True))
+    elif line == 'clear off':
+        print("  →", api.setclear(False))
 try: s.detach()
 except: pass
