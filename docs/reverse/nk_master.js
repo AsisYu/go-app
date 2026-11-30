@@ -77,7 +77,49 @@ attachRetry(canChatAddr, {
   }
 }, "冷却监控");
 
+
+// ═══ 秒矿（2026-11-30 反汇编定案）═══
+// 位置: 0x1404a6446  7e 19 (jle +0x19) → nop nop
+// 逻辑: this+0x1a0 = 剩余次数，≤0 跳过挖掘；nop 后恒执行
+// 安全: 只改 2 字节，可恢复（原字节 7e 19）
+var MINE = {
+  patchAddr: null,       // 运行时地址
+  original: null,        // 原始字节 7e 19
+  applied: false,
+};
+
+function patchMining(on) {
+  if (!MINE.patchAddr) {
+    MINE.patchAddr = B.add(0x4a6446);
+    try {
+      var b = MINE.patchAddr.readByteArray(2);
+      MINE.original = Array.from(new Uint8Array(b));
+    } catch(e) { return { ok:false, why:"读原字节失败: " + e.message }; }
+  }
+  try {
+    if (on) {
+      // 验证当前是否为 jle (7e xx)，避免重复打补丁
+      var cur = Array.from(new Uint8Array(MINE.patchAddr.readByteArray(2)));
+      if (cur[0] !== 0x7e) return { ok:false, why:"当前字节非 jle (" + cur[0].toString(16) + ")，可能已打补丁或版本变化" };
+      Memory.protect(MINE.patchAddr, 0x10, 'rwx');
+      MINE.patchAddr.writeByteArray([0x90, 0x90]);
+      MINE.applied = true;
+      return { ok:true, msg:"秒矿开启（jle→nop nop）" };
+    } else {
+      if (MINE.original) {
+        Memory.protect(MINE.patchAddr, 0x10, 'rwx');
+        MINE.patchAddr.writeByteArray(MINE.original);
+        MINE.applied = false;
+        return { ok:true, msg:"秒矿关闭（恢复 " + MINE.original.map(function(x){return x.toString(16)}).join(" ") + "）" };
+      }
+      return { ok:false, why:"无原始字节记录" };
+    }
+  } catch(e) { return { ok:false, why:e.message }; }
+}
+
 rpc.exports.setclear = function(v) { GLOBAL_CLEAR = v; return v; };
+rpc.exports.mining = function(on) { return patchMining(on); };
+rpc.exports.miningStatus = function() { return { applied: MINE.applied, addr: MINE.patchAddr ? MINE.patchAddr.toString() : null, original: MINE.original }; };
 
 
 // ── 1. 抓 MultChannelPage（保护式挂载）──
@@ -154,6 +196,7 @@ function status() {
     hp: (inWorld && S.pctrl) ? S.pctrl.add(0x330).readS32() : null,
     sent: S.sent,
     msgs: S.msgs.slice(-5),
+    mining: MINE.applied,
   };
 }
 

@@ -28,6 +28,8 @@ print("""
   st                    状态
   send <文本> [type]    主动发消息
   clear on|off          冷却清零开关
+  mine on|off           秒矿开关（nop 挖掘次数判定）
+  mine                  查看秒矿状态
   q                     退出
 """)
 while True:
@@ -49,5 +51,11 @@ while True:
         print("  →", api.setclear(True))
     elif line == 'clear off':
         print("  →", api.setclear(False))
+    elif line == 'mine on':
+        print("  →", json.dumps(api.mining(True), ensure_ascii=False))
+    elif line == 'mine off':
+        print("  →", json.dumps(api.mining(False), ensure_ascii=False))
+    elif line == 'mine':
+        print("  →", json.dumps(api.miningstatus(), ensure_ascii=False))
 try: s.detach()
 except: pass
