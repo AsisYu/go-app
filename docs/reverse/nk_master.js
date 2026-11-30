@@ -173,6 +173,18 @@ status = function() {
   return r;
 };
 
+
+// ═══ 2026-11-30 第二批（general 特征码唯一命中）═══
+attachRetry(A(0x4d24d5), { onEnter: function(a){
+  S.lightCnt = (S.lightCnt||0)+1;
+  if (S.lightCnt <= 3) console.log("[光照/伤害处理器] #" + S.lightCnt);
+}}, "光照/伤害");
+
+attachRetry(A(0x8d4550), { onEnter: function(a){
+  S.hudCnt = (S.hudCnt||0)+1;
+  if (S.hudCnt <= 3) console.log("[HUD 处理] #" + S.hudCnt);
+}}, "HUD处理");
+
 rpc.exports.setclear = function(v) { GLOBAL_CLEAR = v; return v; };
 rpc.exports.mining = function(on) { return patchMining(on); };
 rpc.exports.miningStatus = function() { return { applied: MINE.applied, addr: MINE.patchAddr ? MINE.patchAddr.toString() : null, original: MINE.original }; };
