@@ -15,9 +15,31 @@ if not pid:
 print(f"[*] pid={pid}")
 s = frida.get_local_device().attach(pid)
 sc = s.create_script(open('/home/yu/dsh-web-workspace/GAME/nk_master.js', encoding='utf-8').read())
+ERR_COUNT = [0]
 def om(m,d):
-    if m['type']=='log': print(m['payload'])
-    else: print('[E]', m.get('description','')[:200])
+    try:
+        t = m.get('type')
+        if t == 'log':
+            line = m.get('payload','')
+            print(line)
+            f.write(line + "\n"); f.flush()
+        elif t == 'error':
+            ERR_COUNT[0] += 1
+            desc = str(m.get('description',''))[:200]
+            stack = str(m.get('stack',''))[:600]
+            line = f"[JS错误 #{ERR_COUNT[0]}] {desc}\n{stack}"
+            print(line)
+            f.write(line + "\n"); f.flush()
+        elif t == 'send':
+            line = "[SEND] " + json.dumps(m.get('payload'), ensure_ascii=False)[:300]
+            print(line)
+            f.write(line + "\n"); f.flush()
+        else:
+            line = f"[msg:{t}] {json.dumps(m, ensure_ascii=False, default=str)[:300]}"
+            f.write(line + "\n"); f.flush()
+    except Exception as e:
+        try: f.write(f"[om异常] {e}\n"); f.flush()
+        except: pass
 sc.on('message', om)
 sc.load()
 api = sc.exports

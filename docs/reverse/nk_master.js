@@ -1,6 +1,15 @@
 // ═══════════════════════════════════════════════════════════════
 //  奶块主控 —— 自动抓对象 + 主动发消息 + 完整监控
 // ═══════════════════════════════════════════════════════════════
+
+// ═══ 日志双通道：send() 可靠（console 在 attach 后可能静默）═══
+var __seq = 0;
+function LOG(msg) {
+  __seq++;
+  try { send({ t: "log", n: __seq, m: msg }); } catch(e) {}
+  try { console.log(msg); } catch(e) {}
+}
+
 var IMG = ptr("0x140000000");
 var M = Process.findModuleByName("netcraft.exe");
 var B = M ? M.base : IMG;
@@ -14,6 +23,22 @@ var FN = {
   strAssign:    0x302d70,   // std::string assign
 };
 function A(r){ return B.add(r); }
+var S = { page:null, sender:null, sent:0, msgs:[], slotQ:0, copyCnt:0, itemCtxCnt:0, lightCnt:0, hudCnt:0 };
+var GLOBAL_CLEAR = false;
+var MINE = { patchAddr:null, original:null, applied:false };
+function sendChat(text, type) { return { ok:false, why:"尚未初始化" }; }
+function status() { return { inWorld:false, placeholder:true }; }
+function patchMining(on) { return { ok:false, why:"尚未初始化" }; }
+
+// ── RPC 最早注册（防后续任何中断）──
+rpc.exports = {
+  ping: function() { return "alive"; },
+  send: function(text, type) { return sendChat(text, type); },
+  status: function() { return status(); },
+  setclear: function(v) { GLOBAL_CLEAR = v; return v; },
+  mining: function(on) { return patchMining(on); },
+  miningStatus: function() { return { applied: MINE.applied, addr: MINE.patchAddr ? MINE.patchAddr.toString() : null }; },
+};
 
 var S = {
   page: null,      // MultChannelPage*
@@ -22,28 +47,26 @@ var S = {
   sent: 0, msgs: [],
 };
 
-console.log("基址 " + B);
+LOG("基址 " + B);
 
 // ── 0. RPC 先注册（防后续中断丢失）──
-rpc.exports = {
-  send: function(text, type) { return sendChat(text, type); },
-  status: function() { return status(); },
-};
+
 console.log("✓ RPC 就绪");
 
 // ── 带重试的 attach（应对游戏早期页面保护未就绪）──
 function attachRetry(addr, callbacks, name, tries) {
+  if (callbacks && !callbacks.__name) callbacks.__name = name || addr.toString();
   var n = tries || 5;
   function attempt(k) {
     try {
       Interceptor.attach(addr, callbacks);
-      console.log("  ✓ " + name + " @ " + addr);
+      LOG("✓ " + name + " @ " + addr);
       return true;
     } catch(e) {
       if (k < n) {
         setTimeout(function(){ attempt(k+1); }, 1000);
       } else {
-        console.log("  ✗ " + name + ": " + e.message);
+        LOG("✗ " + name + ": " + e.message);
       }
     }
     return false;
@@ -66,8 +89,7 @@ attachRetry(canChatAddr, {
       var cd = st.add(0x1f0).readS32();
       var cnt = st.add(0x50c).readS32();
       if (cd > 0 || cnt <= 0) {
-        console.log("[冷却] 秒=" + cd + " 次=" + cnt +
-                    (GLOBAL_CLEAR ? " → 清零" : ""));
+        LOG("[冷却] 秒=" + cd + " 次=" + cnt);
         if (GLOBAL_CLEAR) {
           st.add(0x1f0).writeS32(0);
           st.add(0x50c).writeS32(99);
@@ -104,13 +126,13 @@ function patchMining(on) {
       Memory.protect(MINE.patchAddr, 0x10, 'rwx');
       MINE.patchAddr.writeByteArray([0x90, 0x90]);
       MINE.applied = true;
-      return { ok:true, msg:"秒矿开启（jle→nop nop）" };
+      LOG("✓ 秒矿开启（jle→nop nop）"); return { ok:true, msg:"秒矿开启" };
     } else {
       if (MINE.original) {
         Memory.protect(MINE.patchAddr, 0x10, 'rwx');
         MINE.patchAddr.writeByteArray(MINE.original);
         MINE.applied = false;
-        return { ok:true, msg:"秒矿关闭（恢复 " + MINE.original.map(function(x){return x.toString(16)}).join(" ") + "）" };
+        LOG("✓ 秒矿关闭（恢复原字节）"); return { ok:true, msg:"秒矿关闭" };
       }
       return { ok:false, why:"无原始字节记录" };
     }
@@ -212,7 +234,7 @@ attachRetry(A(FN.sendText), {
   onEnter: function(a) {
     if (!S.sender || S.sender !== a[0]) {
       S.sender = a[0];
-      console.log("[抓到] sender (via sendText) = " + a[0]);
+      LOG("[抓到] sender = " + a[0]);
     }
     S.sent++;
     // 读消息
@@ -223,7 +245,7 @@ attachRetry(A(FN.sendText), {
       var data = (cap > 15) ? p.readPointer() : p;
       var msg = data.isNull() ? "" : data.readUtf8String(Math.min(size+1, 300));
       S.msgs.push({type: a[2].toInt32(), msg: msg});
-      console.log("[消息 #" + S.sent + "] type=" + a[2].toInt32() + " \"" + msg + "\"");
+      LOG("[消息 #" + S.sent + "] type=" + a[2].toInt32() + " \"" + msg + "\"");
     } catch(e) {}
   }
 }, "sendText");
@@ -270,10 +292,10 @@ function status() {
 
 setInterval(function(){
   var st = status();
-  console.log("── 状态: inWorld=" + st.inWorld +
-              " page=" + (st.page||"无") +
-              " hp=" + (st.hp===null?"-":st.hp) +
-              " 消息=" + st.sent);
+  LOG("── 状态: inWorld=" + st.inWorld +
+      " page=" + (st.page||"无") +
+      " hp=" + (st.hp===null?"-":st.hp) +
+      " 消息=" + st.sent);
 }, 15000);
 
 // RPC 已在顶部注册

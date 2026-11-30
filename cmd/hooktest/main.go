@@ -22,6 +22,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -37,6 +38,7 @@ func main() {
 	output  := flag.String("out", "verify_result.json", "结果文件")
 	monitor := flag.Bool("hook", false, "挂载 Interceptor 监控调用")
 	duration:= flag.Duration("duration", 30*time.Second, "监控时长")
+	scriptFile := flag.String("script", "", "外置 JS（空=内嵌）")
 	fridaBin:= flag.String("frida", "frida", "frida 可执行文件路径")
 	flag.Parse()
 
@@ -58,6 +60,11 @@ func main() {
 	if *monitor {
 		script = monitorScript
 	}
+	if *scriptFile != "" {
+		if ext, err := os.ReadFile(*scriptFile); err == nil {
+			script = string(ext)
+		}
+	}
 
 	tmp, err := os.CreateTemp("", "ncverify-*.js")
 	if err != nil {
@@ -74,12 +81,54 @@ func main() {
 	if *monitor {
 		args = append(args, "--runtime=v8")
 	}
+	// frida 16.0.8 自带 CLI；17.x 会让 Wine 游戏段错误
+	if envF := os.Getenv("NK_FRIDA"); envF != "" && *fridaBin == "frida" {
+		*fridaBin = envF
+	}
+	// frida CLI 解析顺序：
+	//   NK_FRIDA env → PY/bin/frida16（API 兼容替身）→ PY/bin/frida → PATH frida
+	if *fridaBin == "frida" {
+		if envF := os.Getenv("NK_FRIDA"); envF != "" {
+			*fridaBin = envF
+		} else if cand := os.Getenv("NK_PYTHON"); cand != "" {
+			dir := filepath.Dir(cand)
+			for _, name := range []string{"frida16", "frida"} {
+				if cli := filepath.Join(dir, name); fileExists(cli) {
+					*fridaBin = cli
+					break
+				}
+			}
+		}
+	}
 	cmd := exec.Command(*fridaBin, args...)
+	var outMu sync.Mutex
 	var out strings.Builder
-	cmd.Stdout = &out
-	cmd.Stderr = os.Stderr
+	stdoutPipe, _ := cmd.StdoutPipe()
+	errPipe, _ := cmd.StderrPipe()
 
 	done := make(chan error, 1)
+	// 实时打印 + 收集（stdout）
+	go func() {
+		sc := bufio.NewScanner(stdoutPipe)
+		for sc.Scan() {
+			line := sc.Text()
+			outMu.Lock()
+			out.WriteString(line + "\n")
+			outMu.Unlock()
+			fmt.Println(line)
+		}
+	}()
+	// stderr 实时打印 + 收集（frida 自身错误 + 脚本 JS 错误走 stderr）
+	go func() {
+		sc := bufio.NewScanner(errPipe)
+		for sc.Scan() {
+			line := sc.Text()
+			outMu.Lock()
+			out.WriteString(line + "\n")
+			outMu.Unlock()
+			fmt.Fprintln(os.Stderr, line)
+		}
+	}()
 	go func() { done <- cmd.Run() }()
 
 	var runErr error
@@ -153,4 +202,9 @@ func extractJSON(text string) map[string]any {
 		}
 	}
 	return result
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }
