@@ -1,0 +1,13 @@
+{
+ "Client_updateSelectedPlayerItemAndNotify": "0x1403309e0",
+ "ClientCommonActionSender_sendPackStorageSortOut": "0x1403c3f20",
+ "ClientCommonActionSender_sendLocalPlayerDamagePercentMsg12": "0x1403ba130",
+ "ClientCommonActionSender_sendNamedActionMsg32": "0x1403bf8a0",
+ "PlayerItemContext_getSingleton": "0x140702150",
+ "PlayerItemContext_getMainInventoryItemBySlot": "0x140709d10",
+ "PlayerItemContext_SendCraftAction": "0x1407042c0",
+ "ItemStack_copyConstruct": "0x1403f0a00",
+ "ItemStack_destroy": "0x1403f1350",
+ "QuickDeleteConfirmCapture_confirmAndSend": "0x140919a90",
+ "CraftPageBase_RefreshSelectedRecipeDetail": "0x140817a50"
+}

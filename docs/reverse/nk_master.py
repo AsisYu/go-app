@@ -28,7 +28,8 @@ print("""
   st                    状态
   send <文本> [type]    主动发消息
   clear on|off          冷却清零开关
-  mine on|off           秒矿开关（nop 挖掘次数判定）
+  mine on|off           秒矿开关
+  st                    也显示物品操作计数（nop 挖掘次数判定）
   mine                  查看秒矿状态
   q                     退出
 """)

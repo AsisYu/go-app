@@ -117,6 +117,62 @@ function patchMining(on) {
   } catch(e) { return { ok:false, why:e.message }; }
 }
 
+
+// ═══ 搬箱/炼金/物品功能（特征码 11/11 唯一命中，2026-11-30）═══
+var FNX = {
+  updateSelItem:   0x3309e0,   // Client_updateSelectedPlayerItemAndNotify
+  packSortOut:     0x3c3f20,   // sendPackStorageSortOut（批量整理）
+  damagePercent:   0x3ba130,   // sendLocalPlayerDamagePercentMsg12
+  namedAction:     0x3bf8a0,   // sendNamedActionMsg32
+  itemCtx:         0x702150,   // PlayerItemContext_getSingleton
+  getItemBySlot:   0x709d10,   // getMainInventoryItemBySlot
+  craftAction:     0x7042c0,   // SendCraftAction（炼金/合成）
+  stackCopy:       0x3f0a00,   // ItemStack_copyConstruct
+  stackDestroy:    0x3f1350,   // ItemStack_destroy
+  quickDelete:     0x919a90,   // QuickDeleteConfirm_confirmAndSend
+  recipeRefresh:   0x817a50,   // CraftPageBase_RefreshSelectedRecipeDetail
+};
+
+// 监控这些功能（带重试）
+attachRetry(A(FNX.packSortOut), { onEnter: function(a){
+  console.log("[整理储物] this=" + a[0] + " arg1=" + a[1]);
+}}, "整理储物");
+
+attachRetry(A(FNX.craftAction), { onEnter: function(a){
+  console.log("[炼金动作] this=" + a[0] + " arg1=" + a[1] + " arg2=" + a[2]);
+}}, "炼金动作");
+
+attachRetry(A(FNX.getItemBySlot), { onEnter: function(a){
+  S.slotQ = (S.slotQ||0)+1;
+  if (S.slotQ <= 3) console.log("[取背包物品] slot=" + a[1] + " → " + a[0]);
+}}, "取背包物品");
+
+attachRetry(A(FNX.itemCtx), { onEnter: function(a){
+  S.itemCtxCnt = (S.itemCtxCnt||0)+1;
+}}, "物品上下文");
+
+attachRetry(A(FNX.quickDelete), { onEnter: function(a){
+  console.log("[快速删除确认] this=" + a[0]);
+}}, "快速删除");
+
+attachRetry(A(FNX.recipeRefresh), { onEnter: function(a){
+  console.log("[配方刷新] this=" + a[0]);
+}}, "配方刷新");
+
+attachRetry(A(FNX.stackCopy), { onEnter: function(a){
+  S.copyCnt = (S.copyCnt||0)+1;
+}}, "物品复制");
+
+// status 增加计数
+var __oldStatus = status;
+status = function() {
+  var r = __oldStatus();
+  r.itemOps = {
+    sortOut: S.slotQ||0, copy: S.copyCnt||0, ctx: S.itemCtxCnt||0
+  };
+  return r;
+};
+
 rpc.exports.setclear = function(v) { GLOBAL_CLEAR = v; return v; };
 rpc.exports.mining = function(on) { return patchMining(on); };
 rpc.exports.miningStatus = function() { return { applied: MINE.applied, addr: MINE.patchAddr ? MINE.patchAddr.toString() : null, original: MINE.original }; };
