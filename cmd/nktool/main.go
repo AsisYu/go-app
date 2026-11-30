@@ -90,12 +90,19 @@ func runCmd(args []string) {
 	if *fridaBin != "" {
 		cmd = exec.Command(*fridaBin, "-p", fmt.Sprint(*pid), "-l", tmp.Name(), "-q")
 	} else {
-		// 用 python -m frida_tools.cli
+		// frida 16.0.8 兼容 Wine 游戏注入；17.x 会把游戏搞崩
+		// 优先 NK_PYTHON，其次找 PATH 里的 frida，最后 python -m
 		pyBin := os.Getenv("NK_PYTHON")
 		if pyBin == "" {
-			pyBin = "python3"
+			if _, err := os.Stat("/usr/local/bin/frida"); err == nil {
+				*fridaBin = "/usr/local/bin/frida"
+			}
 		}
-		cmd = exec.Command(pyBin, "-m", "frida_tools.repl", "-p", fmt.Sprint(*pid), "-l", tmp.Name(), "-q")
+		if pyBin != "" {
+			cmd = exec.Command(pyBin, "-m", "frida_tools.repl", "-p", fmt.Sprint(*pid), "-l", tmp.Name(), "-q")
+		} else {
+			cmd = exec.Command(*fridaBin, "-p", fmt.Sprint(*pid), "-l", tmp.Name(), "-q")
+		}
 	}
 	cmd.Stderr = os.Stderr
 	stdout, _ := cmd.StdoutPipe()
