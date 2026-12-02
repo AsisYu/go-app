@@ -235,6 +235,29 @@ func TestSealAndOpenRoundTrip(t *testing.T) {
 	}
 }
 
+func TestVerifiedPayloadAuthenticatedFlag(t *testing.T) {
+	s, _, pub, ek := mustSealer(t)
+	c := testContext()
+	blob, err := s.Seal(context.Background(), []byte("hello v2"), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := verifierFor(t, pub, ek, c)
+	got, err := v.VerifyAndOpen(context.Background(), blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Authenticated() {
+		t.Fatal("VerifyAndOpen payload must report authenticated")
+	}
+
+	// 手写字面量即使把字段填满，verified 仍为 false，只能被 Authenticated 拒绝。
+	forged := VerifiedPayload{Plaintext: []byte("x"), Header: c}
+	if forged.Authenticated() {
+		t.Fatal("hand-built payload must not report authenticated")
+	}
+}
+
 // ---- canonical encoding fixed vector ----
 
 func TestCanonicalEncodingFixedVector(t *testing.T) {

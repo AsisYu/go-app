@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/AsisYu/go-app/pkg/runtime"
+	"github.com/dlclark/regexp2"
 	"github.com/dop251/goja"
 )
 
@@ -23,7 +24,20 @@ const (
 	// depth of JavaScript recursion and is the closest goja exposes to a
 	// stack memory limit.
 	defaultMaxCallStack = 512
+
+	// defaultRegexpTimeout bounds a single regexp2 match. goja compiles
+	// ECMAScript regexes through github.com/dlclark/regexp2, whose
+	// catastrophic backtracking runs in native code and is not interruptible
+	// by vm.Interrupt. regexp2 reads DefaultMatchTimeout when a regex is
+	// compiled, so the engine sets a finite default once at package init.
+	defaultRegexpTimeout = defaultTimeout
 )
+
+func init() {
+	// A zero-value DefaultMatchTimeout means "no limit"; set a finite bound so
+	// a native backtracking hang cannot outlive the engine's own timeout.
+	regexp2.DefaultMatchTimeout = defaultRegexpTimeout
+}
 
 // Engine 是 goja 引擎实现。
 //
@@ -47,6 +61,19 @@ func New() *Engine {
 // Name 实现 runtime.Engine。
 func (e *Engine) Name() string { return "goja/es" }
 
+// effectiveTimeout 返回实际生效的单次执行上限。Timeout <= 0 一律回退默认值，
+// 超出 maxTimeout 一律收敛到 maxTimeout，因此不存在「关闭超时」的配置。
+func (e *Engine) effectiveTimeout() time.Duration {
+	t := e.Timeout
+	if t <= 0 {
+		t = defaultTimeout
+	}
+	if t > maxTimeout {
+		t = maxTimeout
+	}
+	return t
+}
+
 // Execute 实现 runtime.Engine。
 //
 // 安全措施：
@@ -54,6 +81,8 @@ func (e *Engine) Name() string { return "goja/es" }
 //   - 只暴露 hostCall / hostLog / hostNow 三个受控入口
 //   - hostCall 使用窄类型转换，禁止 goja Value.Export() 把任意宿主值带出
 //   - 超时通过 goja.Interrupt 强制中断；ctx 取消同样中断
+//   - 正则回溯跑在 regexp2 原生代码里，vm.Interrupt 无法打断；由 regexp2
+//     的 MatchTimeout 兜底（包级默认值在 init 中设置）
 //   - panic 会被 recover 并转换为 ErrEngineFailure，宿主不崩溃
 func (e *Engine) Execute(ctx context.Context, source []byte, host runtime.HostBridge) (err error) {
 	if host == nil {
@@ -63,13 +92,7 @@ func (e *Engine) Execute(ctx context.Context, source []byte, host runtime.HostBr
 		return fmt.Errorf("%w: %d bytes", runtime.ErrSourceTooLarge, len(source))
 	}
 
-	timeout := e.Timeout
-	if timeout <= 0 {
-		timeout = defaultTimeout
-	}
-	if timeout > maxTimeout {
-		timeout = maxTimeout
-	}
+	timeout := e.effectiveTimeout()
 	stack := e.MaxCallStack
 	if stack <= 0 {
 		stack = defaultMaxCallStack

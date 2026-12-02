@@ -41,12 +41,23 @@ func main() {
 	script := flag.String("script", "chat.js", "要执行的脚本")
 	verbose := flag.Bool("v", false, "详细日志")
 	showVer := flag.Bool("version", false, "显示版本")
+	maxmem := flag.Int("maxmem", 0, "限制进程地址空间上限（MiB，0=不限制；仅 Linux 生效）")
 	flag.Parse()
 
 	if *showVer {
 		fmt.Printf("app-client %s (build %s, %s/%s)\n", version, buildID, goruntime.GOOS, goruntime.GOARCH)
 		return
 	}
+
+	// -maxmem 用 RLIMIT_AS 给进程设一个粗粒度地址空间上限，作为 goja 无硬堆上限
+	// 的兜底。它不是完整内存隔离：脚本触顶后通常是分配失败导致进程终止，而不是
+	// 一个可恢复的拒绝错误。
+	if *maxmem > 0 {
+		if err := applyMemoryLimit(int64(*maxmem) << 20); err != nil {
+			fmt.Printf("[警告] 无法应用内存上限: %v\n", err)
+		}
+	}
+
 	if *card == "" {
 		*card = os.Getenv("APP_CARD")
 	}
@@ -456,7 +467,13 @@ func (m *memReplay) Reserve(_ context.Context, id envelopev2.ReplayIdentity, non
 	return envelopev2.ReplayReservation{}, nil
 }
 
+func (m *memReplay) Commit(_ context.Context, r envelopev2.ReplayReservation) error {
+	// 内存实现里 Reserve 已经把 nonce/seq 记为已占用，提交无需额外动作。
+	return nil
+}
+
 func (m *memReplay) Rollback(_ context.Context, r envelopev2.ReplayReservation) error {
-	// 演示实现不真正回滚；真实 T03 需持久化回滚。
+	// 刻意不回滚（过度保留）：校验失败的 nonce/seq 不释放，后续同名 nonce/seq
+	// 会被拒绝。这是防重放方向的保守取舍，并非重放风险。
 	return nil
 }

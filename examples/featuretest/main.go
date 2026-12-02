@@ -257,4 +257,12 @@ func (m *memReplay) Reserve(_ context.Context, id envelopev2.ReplayIdentity, non
 	return envelopev2.ReplayReservation{}, nil
 }
 
-func (m *memReplay) Rollback(_ context.Context, r envelopev2.ReplayReservation) error { return nil }
+func (m *memReplay) Commit(_ context.Context, r envelopev2.ReplayReservation) error {
+	// 内存实现里 Reserve 已经把 nonce/seq 记为已占用，提交无需额外动作。
+	return nil
+}
+
+func (m *memReplay) Rollback(_ context.Context, r envelopev2.ReplayReservation) error {
+	// 刻意不回滚（过度保留）：失败信封的 nonce/seq 仍保留，防重放方向保守取舍。
+	return nil
+}

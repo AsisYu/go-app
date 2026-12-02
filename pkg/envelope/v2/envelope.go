@@ -200,10 +200,22 @@ type header struct {
 
 // VerifiedPayload is the authenticated plaintext plus the header that bound
 // it.  All header byte slices are copies, not aliases of the input blob.
+//
+// Plaintext and Header are exported so the runtime can consume them, but a
+// VerifiedPayload cannot be forged into an executable one: the unexported
+// verified flag is set only by VerifyAndOpen after signature verification and
+// AEAD open both succeed.  A struct literal built outside this package always
+// leaves verified false, which the runtime rejects.
 type VerifiedPayload struct {
 	Plaintext []byte
 	Header    Context
+	verified  bool
 }
+
+// Authenticated reports whether this payload was produced by VerifyAndOpen
+// (signature verified and AEAD open succeeded).  A VerifiedPayload constructed
+// by hand outside this package always reports false.
+func (p VerifiedPayload) Authenticated() bool { return p.verified }
 
 // ---- sealing ----
 
@@ -465,7 +477,7 @@ func (v *Verifier) VerifyAndOpen(ctx context.Context, blob []byte) (VerifiedPayl
 		return zero, fmt.Errorf("%w: commit: %v", ErrReplay, err)
 	}
 
-	return VerifiedPayload{Plaintext: pt, Header: cloneContext(h.ctx)}, nil
+	return VerifiedPayload{Plaintext: pt, Header: cloneContext(h.ctx), verified: true}, nil
 }
 
 // ---- framing ----

@@ -3,7 +3,9 @@ package runtime
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -31,19 +33,145 @@ func (h *fakeHost) Call(name string, args []Value) (Value, error) { return Null(
 func (h *fakeHost) Log(level, msg string)                         { h.logs = append(h.logs, msg) }
 func (h *fakeHost) Now() time.Time                                { return time.Unix(0, 0) }
 
-func verified(kind string, plain []byte) envelopev2.VerifiedPayload {
-	return envelopev2.VerifiedPayload{
-		Plaintext: append([]byte(nil), plain...),
-		Header:    envelopev2.Context{PayloadKind: kind},
+// ---- envelope/v2 端到端构造（真实 Seal -> VerifyAndOpen，不可伪造） ----
+
+type rtKeyResolver struct{ key []byte }
+
+func (r rtKeyResolver) State(_ context.Context, _ []byte, _ uint64) (envelopev2.KeyState, error) {
+	return envelopev2.KeyActive, nil
+}
+func (r rtKeyResolver) Resolve(_ context.Context, _ []byte, _ uint64) ([]byte, error) {
+	return r.key, nil
+}
+
+type rtNonceStore struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+func (s *rtNonceStore) Reserve(_ context.Context, id envelopev2.ReplayIdentity, nonce []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := string(id.KeyKID) + "/" + id.SessionID + "/" + string(nonce)
+	if s.seen[k] {
+		return envelopev2.ErrNonce
 	}
+	s.seen[k] = true
+	return nil
+}
+
+type rtReplay struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+func (r *rtReplay) Reserve(_ context.Context, id envelopev2.ReplayIdentity, nonce []byte, _ uint64) (envelopev2.ReplayReservation, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	k := string(id.KeyKID) + "/" + id.SessionID + "/" + string(nonce)
+	if r.seen[k] {
+		return envelopev2.ReplayReservation{}, envelopev2.ErrReplay
+	}
+	r.seen[k] = true
+	return envelopev2.ReplayReservation{}, nil
+}
+
+func (r *rtReplay) Commit(_ context.Context, _ envelopev2.ReplayReservation) error   { return nil }
+func (r *rtReplay) Rollback(_ context.Context, _ envelopev2.ReplayReservation) error { return nil }
+
+// mustVerified 走完整 Seal -> VerifyAndOpen 路径，得到真正验签通过的载荷。
+// 测试里不能直接构造 VerifiedPayload（那正是要防的伪造），所以每个需要
+// 「已验签载荷」的用例都从这里来。
+func mustVerified(t *testing.T, kind string, plain []byte) envelopev2.VerifiedPayload {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ek [envelopev2.KeyLen]byte
+	for i := range ek {
+		ek[i] = byte(i + 1)
+	}
+	now := time.Now().Unix()
+	c := envelopev2.Context{
+		SigningKID:   []byte("signing-kid-1"),
+		KeyKID:       []byte("key-kid-1"),
+		KeyEpoch:     1,
+		BuildID:      "build-1",
+		ServerID:     "server-1",
+		ComponentID:  "component-1",
+		ArtifactID:   "artifact-1",
+		SessionID:    "session-1",
+		DeviceIDHash: []byte{0xde, 0xad, 0xbe, 0xef},
+		IssuedAt:     uint64(now - 60),
+		NotAfter:     uint64(now + 3600),
+		Seq:          1,
+		PayloadKind:  kind,
+		EngineID:     "engine-1",
+		VMOpcodes:    1,
+		CapsDigest:   []byte{1, 2, 3},
+	}
+	s, err := envelopev2.NewSealer(priv, ek[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = s.WithNonceStore(&rtNonceStore{seen: map[string]bool{}})
+	blob, err := s.Seal(context.Background(), plain, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := envelopev2.NewVerifier(envelopev2.TrustBundle{
+		VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub},
+		Resolver:   rtKeyResolver{key: ek[:]},
+		Replay:     &rtReplay{seen: map[string]bool{}},
+	})
+	vp, err := v.VerifyAndOpen(context.Background(), blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return vp
 }
 
 func TestExecuteRequiresEngineAndHost(t *testing.T) {
-	if err := New(Config{}).Execute(context.Background(), verified("script", []byte("x"))); !errors.Is(err, ErrNoEngine) {
+	p := mustVerified(t, "script", []byte("x"))
+	if err := New(Config{}).Execute(context.Background(), p); !errors.Is(err, ErrNoEngine) {
 		t.Fatalf("want ErrNoEngine, got %v", err)
 	}
-	if err := New(Config{Engine: &fakeEngine{}}).Execute(context.Background(), verified("script", []byte("x"))); !errors.Is(err, ErrNoHost) {
+	if err := New(Config{Engine: &fakeEngine{}}).Execute(context.Background(), p); !errors.Is(err, ErrNoHost) {
 		t.Fatalf("want ErrNoHost, got %v", err)
+	}
+}
+
+// TestVerifyAndOpenThenExecute 是 B1 的正向用例：只有走完整 Seal -> VerifyAndOpen
+// 得到的载荷能进入执行引擎。
+func TestVerifyAndOpenThenExecute(t *testing.T) {
+	eng := &fakeEngine{}
+	host := &fakeHost{}
+	l := New(Config{Engine: eng, Host: host})
+	p := mustVerified(t, "script", []byte(`hostCall("echo", "x");`))
+	if err := l.Execute(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if !eng.ran {
+		t.Fatal("verified payload must run")
+	}
+}
+
+// TestExecuteRejectsForgedPayload 是 B1 的负向用例：手写 VerifiedPayload
+// （未经过 VerifyAndOpen）在旧实现里能直接执行，修复后必须在入口被拒绝。
+func TestExecuteRejectsForgedPayload(t *testing.T) {
+	eng := &fakeEngine{}
+	host := &fakeHost{}
+	l := New(Config{Engine: eng, Host: host})
+	forged := envelopev2.VerifiedPayload{
+		Plaintext: []byte(`hostCall("echo", "x");`),
+		Header:    envelopev2.Context{PayloadKind: "script"},
+	}
+	if err := l.Execute(context.Background(), forged); !errors.Is(err, ErrNotAuthenticated) {
+		t.Fatalf("forged payload: want ErrNotAuthenticated, got %v", err)
+	}
+	if eng.ran {
+		t.Fatal("forged payload must not run")
 	}
 }
 
@@ -52,7 +180,7 @@ func TestExecuteRunsScriptAndWipesPlaintext(t *testing.T) {
 	host := &fakeHost{}
 	l := New(Config{Engine: eng, Host: host})
 	src := []byte("hello script")
-	p := verified("script", src)
+	p := mustVerified(t, "script", src)
 	if err := l.Execute(context.Background(), p); err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +203,7 @@ func TestConfigRulesDoNotRunEngine(t *testing.T) {
 			eng := &fakeEngine{}
 			host := &fakeHost{}
 			l := New(Config{Engine: eng, Host: host})
-			p := verified(kind, []byte(`{"k":"v"}`))
+			p := mustVerified(t, kind, []byte(`{"k":"v"}`))
 			if err := l.Execute(context.Background(), p); err != nil {
 				t.Fatalf("valid %s payload should parse: %v", kind, err)
 			}
@@ -90,7 +218,7 @@ func TestConfigInvalidJSONRejected(t *testing.T) {
 	eng := &fakeEngine{}
 	host := &fakeHost{}
 	l := New(Config{Engine: eng, Host: host})
-	if err := l.Execute(context.Background(), verified("config", []byte("not json"))); err == nil {
+	if err := l.Execute(context.Background(), mustVerified(t, "config", []byte("not json"))); err == nil {
 		t.Fatal("invalid config should be rejected")
 	}
 	if eng.ran {
@@ -101,7 +229,7 @@ func TestConfigInvalidJSONRejected(t *testing.T) {
 func TestUnknownPayloadKindRejected(t *testing.T) {
 	eng := &fakeEngine{}
 	l := New(Config{Engine: eng, Host: &fakeHost{}})
-	if err := l.Execute(context.Background(), verified("wasm", []byte("x"))); !errors.Is(err, ErrPayloadKind) {
+	if err := l.Execute(context.Background(), mustVerified(t, "wasm", []byte("x"))); !errors.Is(err, ErrPayloadKind) {
 		t.Fatalf("want ErrPayloadKind, got %v", err)
 	}
 	if eng.ran {
@@ -112,7 +240,7 @@ func TestUnknownPayloadKindRejected(t *testing.T) {
 func TestSourceTooLargeRejected(t *testing.T) {
 	eng := &fakeEngine{}
 	l := New(Config{Engine: eng, Host: &fakeHost{}})
-	if err := l.Execute(context.Background(), verified("script", make([]byte, MaxSourceBytes+1))); !errors.Is(err, ErrSourceTooLarge) {
+	if err := l.Execute(context.Background(), mustVerified(t, "script", make([]byte, MaxSourceBytes+1))); !errors.Is(err, ErrSourceTooLarge) {
 		t.Fatalf("want ErrSourceTooLarge, got %v", err)
 	}
 	if eng.ran {
@@ -123,7 +251,7 @@ func TestSourceTooLargeRejected(t *testing.T) {
 func TestEngineFailureWrapped(t *testing.T) {
 	eng := &fakeEngine{err: errors.New("boom")}
 	l := New(Config{Engine: eng, Host: &fakeHost{}})
-	if err := l.Execute(context.Background(), verified("script", []byte("x"))); !errors.Is(err, ErrEngineFailure) {
+	if err := l.Execute(context.Background(), mustVerified(t, "script", []byte("x"))); !errors.Is(err, ErrEngineFailure) {
 		t.Fatalf("want ErrEngineFailure, got %v", err)
 	}
 }

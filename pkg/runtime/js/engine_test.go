@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/AsisYu/go-app/pkg/runtime"
+	"github.com/dlclark/regexp2"
 )
 
 type logCapture struct {
@@ -59,6 +60,44 @@ func TestDeadLoopInterrupted(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 2*time.Second {
 		t.Fatalf("interrupt took too long: %v", elapsed)
+	}
+}
+
+func TestTimeoutFallback(t *testing.T) {
+	if got := (&Engine{}).effectiveTimeout(); got != defaultTimeout {
+		t.Fatalf("zero Timeout: got %v, want default %v", got, defaultTimeout)
+	}
+	if got := (&Engine{Timeout: -time.Second}).effectiveTimeout(); got != defaultTimeout {
+		t.Fatalf("negative Timeout: got %v, want default %v", got, defaultTimeout)
+	}
+	if got := (&Engine{Timeout: time.Hour}).effectiveTimeout(); got != maxTimeout {
+		t.Fatalf("oversized Timeout: got %v, want max %v", got, maxTimeout)
+	}
+	if got := New().effectiveTimeout(); got != defaultTimeout {
+		t.Fatalf("New(): got %v, want default %v", got, defaultTimeout)
+	}
+}
+
+func TestRegexp2DefaultTimeoutConfigured(t *testing.T) {
+	if regexp2.DefaultMatchTimeout != defaultRegexpTimeout {
+		t.Fatalf("regexp2 default timeout: got %v, want %v", regexp2.DefaultMatchTimeout, defaultRegexpTimeout)
+	}
+}
+
+func TestCatastrophicRegexBacktrackingBounded(t *testing.T) {
+	old := regexp2.DefaultMatchTimeout
+	regexp2.DefaultMatchTimeout = 50 * time.Millisecond
+	defer func() { regexp2.DefaultMatchTimeout = old }()
+
+	eng := New()
+	b, _ := newTestBridge()
+	// 前瞻 (?=a) 迫使 goja 落到 regexp2 的回溯后端；(a+)+$ 对「一串 a 加一个
+	// 不匹配字符」是灾难性回溯。有限超时下 Execute 必须在短时间内返回。
+	src := `/(?=a)(a+)+$/.exec("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!");`
+	start := time.Now()
+	_ = eng.Execute(context.Background(), []byte(src), b)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("catastrophic regex not bounded: %v", elapsed)
 	}
 }
 

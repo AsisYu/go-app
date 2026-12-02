@@ -21,6 +21,7 @@ var (
 	ErrEngineFailure     = errors.New("runtime: script execution failed")
 	ErrDenied            = errors.New("runtime: access denied")
 	ErrPayloadKind       = errors.New("runtime: payload kind not executable")
+	ErrNotAuthenticated  = errors.New("runtime: payload not authenticated")
 	ErrUnknownCapability = errors.New("runtime: unknown host capability")
 	ErrHostArgType       = errors.New("runtime: unsupported host argument type")
 	ErrHostArgLimit      = errors.New("runtime: host argument limit exceeded")
@@ -106,9 +107,16 @@ func New(cfg Config) *Loader { return &Loader{cfg: cfg} }
 
 // Execute 执行一个已经由 envelope/v2 验签并解密出的载荷。
 //
+// 入口先校验 VerifiedPayload 的验签标记，再检查引擎/宿主配置；伪造的
+// VerifiedPayload（任何外部包都能手写 Plaintext/Header）在这里就被拒绝，
+// 不会进入执行引擎。
+//
 // 明文仅在本次调用期间存在，返回前尽力擦除。goja 会创建一份
 // string(source) 副本，该副本无法从这里擦除；这是当前引擎的已知限制。
 func (l *Loader) Execute(ctx context.Context, p envelopev2.VerifiedPayload) error {
+	if !p.Authenticated() {
+		return ErrNotAuthenticated
+	}
 	if err := l.validate(); err != nil {
 		return err
 	}
