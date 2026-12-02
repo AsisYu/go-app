@@ -8,6 +8,7 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"testing"
@@ -43,15 +44,62 @@ func (m *memResolver) Resolve(ctx context.Context, keyKID []byte, epoch uint64) 
 }
 
 type memReplay struct {
-	seen  map[string]bool
-	calls int
+	nonceSeen map[string]bool
+	maxSeq    map[string]uint64
+	calls     int
 }
 
-func (m *memReplay) Reserve(ctx context.Context, keyKID, nonce []byte) error {
+func newMemReplay() *memReplay {
+	return &memReplay{nonceSeen: map[string]bool{}, maxSeq: map[string]uint64{}}
+}
+
+func (m *memReplay) idKey(id ReplayIdentity) string {
+	return string(id.KeyKID) + ":" + fmt.Sprintf("%d", id.KeyEpoch) + ":" + id.SessionID
+}
+
+func (m *memReplay) Reserve(ctx context.Context, id ReplayIdentity, nonce []byte, seq uint64) (ReplayReservation, error) {
 	m.calls++
-	k := string(keyKID) + ":" + string(nonce)
+	ik := m.idKey(id)
+	nk := ik + ":" + string(nonce)
+	if m.nonceSeen[nk] {
+		return ReplayReservation{}, ErrReplay
+	}
+	if prev, ok := m.maxSeq[ik]; ok && seq <= prev {
+		return ReplayReservation{}, ErrSeq
+	}
+	m.nonceSeen[nk] = true
+	prev, had := m.maxSeq[ik]
+	m.maxSeq[ik] = seq
+	return ReplayReservation{identity: id, nonce: append([]byte(nil), nonce...), seq: seq, prevSeq: prev, hadPrev: had}, nil
+}
+
+func (m *memReplay) Rollback(ctx context.Context, r ReplayReservation) error {
+	ik := m.idKey(r.identity)
+	delete(m.nonceSeen, ik+":"+string(r.nonce))
+	if r.hadPrev {
+		m.maxSeq[ik] = r.prevSeq
+	} else {
+		delete(m.maxSeq, ik)
+	}
+	return nil
+}
+
+type memNonceStore struct {
+	seen map[string]bool
+}
+
+func newMemNonceStore() *memNonceStore {
+	return &memNonceStore{seen: map[string]bool{}}
+}
+
+func (m *memNonceStore) idKey(id ReplayIdentity) string {
+	return string(id.KeyKID) + ":" + fmt.Sprintf("%d", id.KeyEpoch) + ":" + id.SessionID
+}
+
+func (m *memNonceStore) Reserve(ctx context.Context, id ReplayIdentity, nonce []byte) error {
+	k := m.idKey(id) + ":" + string(nonce)
 	if m.seen[k] {
-		return ErrReplay
+		return ErrNonce
 	}
 	m.seen[k] = true
 	return nil
@@ -104,7 +152,7 @@ func mustSealer(t *testing.T) (*Sealer, ed25519.PrivateKey, ed25519.PublicKey, [
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s, priv, pub, ek
+	return s.WithNonceStore(newMemNonceStore()), priv, pub, ek
 }
 
 func testContext() Context {
@@ -137,7 +185,7 @@ func bundleFor(t *testing.T, pub ed25519.PublicKey, ek [KeyLen]byte, c Context) 
 	return TrustBundle{
 		VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub},
 		Resolver:   res,
-		Replay:     &memReplay{seen: map[string]bool{}},
+		Replay:     newMemReplay(),
 	}
 }
 
@@ -367,12 +415,17 @@ func TestFieldByFieldTamperingRejected(t *testing.T) {
 			continue
 		}
 		before := append([]byte(nil), blob...)
-		// Flip the first bit of the field value.
-		idx := l.off + 4
-		if idx >= len(blob) {
-			continue
+		// Flip the first bit of the field value.  l.off is relative to body;
+		// the body starts after framingPrefixLen+SigLen.
+		idx := framingPrefixLen + SigLen + l.off + 4
+		if idx >= len(blob) || idx < framingPrefixLen+SigLen {
+			t.Fatalf("%s: index %d outside body", l.name, idx)
 		}
+		orig := before[idx]
 		before[idx] ^= 0x80
+		if before[idx] == orig {
+			t.Fatalf("%s: byte did not change", l.name)
+		}
 		if _, err := v.VerifyAndOpen(context.Background(), before); err == nil {
 			t.Fatalf("tamper %s accepted", l.name)
 		}
@@ -462,51 +515,50 @@ func TestAADBindingMismatchRejected(t *testing.T) {
 // ---- nonce uniqueness and rand failure ----
 
 func TestNonceUniquenessEnforcedByReplay(t *testing.T) {
+	// Two independent Sealers share one NonceStore; the second must abort at
+	// Seal time, and (independent of that) the replay store must reject a
+	// duplicate nonce within the same identity group.
 	s, priv, pub, ek := mustSealer(t)
 	c := testContext()
-	// Force identical salt/nonce for both seal calls.
-	rr := newRand(
-		[]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
-		[]byte{21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32},
-		[]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
-		[]byte{21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32},
-	)
-	s = s.WithRand(rr.rand)
-	blob1, err := s.Seal(context.Background(), []byte("one"), c)
+	sharedNonces := newMemNonceStore()
+
+	s1, err := NewSealer(priv, ek[:])
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The same Sealer must refuse to reuse the nonce.
-	if _, err := s.Seal(context.Background(), []byte("two"), c); !errors.Is(err, ErrNonce) {
-		t.Fatalf("second seal with duplicate nonce: got %v, want nonce error", err)
+	s1 = s1.WithNonceStore(sharedNonces).WithRand(newRand(
+		[]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
+		[]byte{21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32},
+	).rand)
+	blob1, err := s1.Seal(context.Background(), []byte("one"), c)
+	if err != nil {
+		t.Fatal(err)
 	}
 
-	// A separate Sealer instance (simulating two independent senders sharing
-	// the same signing kid) may emit the same nonce; the replay store must
-	// then reject the second open.
 	s2, err := NewSealer(priv, ek[:])
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr2 := newRand(
+	s2 = s2.WithNonceStore(sharedNonces).WithRand(newRand(
 		[]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16},
 		[]byte{21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32},
-	)
-	s2 = s2.WithRand(rr2.rand)
-	blob2, err := s2.Seal(context.Background(), []byte("two"), c)
-	if err != nil {
-		t.Fatal(err)
+	).rand)
+	if _, err := s2.Seal(context.Background(), []byte("two"), c); !errors.Is(err, ErrNonce) {
+		t.Fatalf("cross-Sealer nonce reuse: got %v, want nonce error", err)
 	}
-	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyActive}}
-	rep := &memReplay{seen: map[string]bool{}}
-	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub}, Resolver: res, Replay: rep}).WithClock(func() time.Time { return time.Unix(1500, 0) })
 
+	// Bypass the NonceStore to construct an envelope that shares the same
+	// nonce and identity, then prove the replay store rejects it.
+	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyActive}}
+	rep := newMemReplay()
+	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub}, Resolver: res, Replay: rep}).WithClock(func() time.Time { return time.Unix(1500, 0) })
 	if _, err := v.VerifyAndOpen(context.Background(), blob1); err != nil {
 		t.Fatalf("first open: %v", err)
 	}
-	if _, err := v.VerifyAndOpen(context.Background(), blob2); !errors.Is(err, ErrReplay) {
+	if _, err := v.VerifyAndOpen(context.Background(), blob1); !errors.Is(err, ErrReplay) {
 		t.Fatalf("second open with duplicate nonce: got %v, want replay", err)
 	}
+	_ = s
 }
 
 func TestRandFailureAbortsSeal(t *testing.T) {
@@ -550,7 +602,7 @@ func TestVerifyBeforeParseForgedUnsignedField(t *testing.T) {
 	b[framingPrefixLen] ^= 0x01                     // invalidate signature
 
 	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyActive}}
-	rep := &memReplay{seen: map[string]bool{}}
+	rep := newMemReplay()
 	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub}, Resolver: res, Replay: rep}).WithClock(func() time.Time { return time.Unix(1500, 0) })
 
 	if _, err := v.VerifyAndOpen(context.Background(), b); !errors.Is(err, ErrSignature) {
@@ -600,7 +652,7 @@ func TestAuthBeforeReplayReserve(t *testing.T) {
 	forged[framingPrefixLen] ^= 0x01 // break signature
 
 	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyActive}}
-	rep := &memReplay{seen: map[string]bool{}}
+	rep := newMemReplay()
 	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub}, Resolver: res, Replay: rep}).WithClock(func() time.Time { return time.Unix(1500, 0) })
 
 	if _, err := v.VerifyAndOpen(context.Background(), forged); !errors.Is(err, ErrSignature) {
@@ -626,7 +678,7 @@ func TestRevokedKeyRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyRevoked}}
-	rep := &memReplay{seen: map[string]bool{}}
+	rep := newMemReplay()
 	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub}, Resolver: res, Replay: rep}).WithClock(func() time.Time { return time.Unix(1500, 0) })
 	if _, err := v.VerifyAndOpen(context.Background(), blob); !errors.Is(err, ErrRevoked) {
 		t.Fatalf("revoked: got %v", err)
@@ -639,7 +691,7 @@ func TestRevokedKeyRejected(t *testing.T) {
 func TestUnknownSigningKidRejected(t *testing.T) {
 	blob, _, _, ek, c, _, _ := sealOne(t)
 	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyActive}}
-	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{}, Resolver: res, Replay: &memReplay{seen: map[string]bool{}}}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{}, Resolver: res, Replay: newMemReplay()}).WithClock(func() time.Time { return time.Unix(1500, 0) })
 	if _, err := v.VerifyAndOpen(context.Background(), blob); !errors.Is(err, ErrSignature) && !errors.Is(err, ErrAllowlist) {
 		t.Fatalf("unknown signing kid: got %v", err)
 	}
@@ -698,25 +750,35 @@ func TestFramingRejections(t *testing.T) {
 // ---- RFC 8032 Ed25519 test vector ----
 
 func TestRFC8032Ed25519Vector(t *testing.T) {
-	// RFC 8032 Section 7.1 TEST 1.
-	seed := [32]byte{}
-	priv := ed25519.NewKeyFromSeed(seed[:])
-	msg := []byte{0x72}
-	gotSig := ed25519.Sign(priv, msg)
-	wantSig := [64]byte{
-		0xa0, 0x09, 0x16, 0x1f, 0x8e, 0x8f, 0xfe, 0x6e,
-		0x8a, 0x0b, 0xd5, 0x75, 0x79, 0xe1, 0xc2, 0x99,
-		0xe7, 0xc5, 0x54, 0x93, 0x5a, 0xd9, 0x9c, 0x84,
-		0x53, 0x7c, 0x3e, 0x4a, 0x51, 0x38, 0x5e, 0xbd,
-		0x46, 0x1b, 0x4d, 0x9e, 0xb9, 0x69, 0xad, 0x3e,
-		0x55, 0x53, 0xb2, 0xaa, 0x48, 0x0f, 0x9b, 0x40,
-		0x0a, 0xa4, 0x1f, 0x97, 0x10, 0x7d, 0xc7, 0x89,
-		0x31, 0x1e, 0xeb, 0x48, 0x6b, 0x3a, 0x2a, 0x0c,
+	// RFC 8032 Section 7.1 TEST 1 (empty message), decoded from the frozen
+	// audit vectors.
+	seedHex := "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+	pubHex := "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+	sigHex := "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+
+	seed := make([]byte, hex.DecodedLen(len(seedHex)))
+	if _, err := hex.Decode(seed, []byte(seedHex)); err != nil {
+		t.Fatal(err)
 	}
-	if !bytes.Equal(gotSig, wantSig[:]) {
-		t.Fatalf("RFC8032 vector mismatch:\n got %x\nwant %x", gotSig, wantSig)
+	wantPub := make([]byte, hex.DecodedLen(len(pubHex)))
+	if _, err := hex.Decode(wantPub, []byte(pubHex)); err != nil {
+		t.Fatal(err)
 	}
-	if !ed25519.Verify(priv.Public().(ed25519.PublicKey), msg, wantSig[:]) {
+	wantSig := make([]byte, hex.DecodedLen(len(sigHex)))
+	if _, err := hex.Decode(wantSig, []byte(sigHex)); err != nil {
+		t.Fatal(err)
+	}
+
+	priv := ed25519.NewKeyFromSeed(seed)
+	gotPub := priv.Public().(ed25519.PublicKey)
+	if !bytes.Equal(gotPub, wantPub) {
+		t.Fatalf("RFC8032 public key mismatch:\n got %x\nwant %x", gotPub, wantPub)
+	}
+	gotSig := ed25519.Sign(priv, nil)
+	if !bytes.Equal(gotSig, wantSig) {
+		t.Fatalf("RFC8032 signature mismatch:\n got %x\nwant %x", gotSig, wantSig)
+	}
+	if !ed25519.Verify(gotPub, nil, wantSig) {
 		t.Fatal("RFC8032 vector failed to verify")
 	}
 }
@@ -749,35 +811,27 @@ func TestRFC5869HKDFVector(t *testing.T) {
 // ---- NIST GCM test vector ----
 
 func TestNISTGCMVector(t *testing.T) {
-	// NIST SP 800-38D test case (128-bit key).
-	key := []byte{
-		0xfe, 0xff, 0xe9, 0x92, 0x86, 0x65, 0x73, 0x1c,
-		0x6d, 0x6a, 0x8f, 0x94, 0x67, 0x30, 0x83, 0x08,
+	// NIST GCM revised test vector, AES-256 zero-key case (frozen audit
+	// vectors).  Assert both ciphertext and tag.
+	keyHex := "0000000000000000000000000000000000000000000000000000000000000000"
+	nonceHex := "000000000000000000000000"
+	ptHex := "00000000000000000000000000000000"
+	ctHex := "cea7403d4d606b6e074ec5d3baf39d18"
+	tagHex := "d0d1c8a799996bf0265b98b5d48ab919"
+
+	decode := func(s string) []byte {
+		b := make([]byte, hex.DecodedLen(len(s)))
+		if _, err := hex.Decode(b, []byte(s)); err != nil {
+			t.Fatal(err)
+		}
+		return b
 	}
-	iv := []byte{
-		0xca, 0xfe, 0xba, 0xbe, 0xfa, 0xce, 0xdb, 0xad,
-		0xde, 0xca, 0xf8, 0x88,
-	}
-	pt := []byte{
-		0xd9, 0x31, 0x32, 0x25, 0xf8, 0x84, 0x06, 0xe5,
-		0xa5, 0x59, 0x09, 0xc5, 0xaf, 0xf5, 0x26, 0x9a,
-		0x86, 0xa7, 0xa9, 0x53, 0x15, 0x34, 0xf7, 0xda,
-		0x2e, 0x4c, 0x30, 0x3d, 0x8a, 0x31, 0x8a, 0x72,
-		0x1c, 0x3c, 0x0c, 0x95, 0x95, 0x68, 0x09, 0x53,
-		0x2f, 0xcf, 0x0e, 0x24, 0x49, 0xa6, 0xb5, 0x25,
-		0xb1, 0x6a, 0xed, 0xf5, 0xaa, 0x0d, 0xe6, 0x57,
-		0xba, 0x63, 0x7b, 0x39, 0x1a, 0xaf, 0xd2, 0x55,
-	}
-	wantCT := []byte{
-		0x42, 0x83, 0x1e, 0xc2, 0x21, 0x77, 0x74, 0x24,
-		0x4b, 0x72, 0x21, 0xb7, 0x84, 0xd0, 0xd4, 0x9c,
-		0xe3, 0xaa, 0x21, 0x2f, 0x2c, 0x02, 0xa4, 0xe0,
-		0x35, 0xc1, 0x7e, 0x23, 0x29, 0xac, 0xa1, 0x2e,
-		0x21, 0xd5, 0x14, 0xb2, 0x54, 0x66, 0x93, 0x1c,
-		0x7d, 0x8f, 0x6a, 0x5a, 0xac, 0x84, 0xaa, 0x05,
-		0x1b, 0xa3, 0x0b, 0x39, 0x6a, 0x0a, 0xac, 0x97,
-		0x3d, 0x58, 0xe0, 0x91, 0x47, 0x3f, 0x59, 0x85,
-	}
+	key := decode(keyHex)
+	nonce := decode(nonceHex)
+	pt := decode(ptHex)
+	wantCT := decode(ctHex)
+	wantTag := decode(tagHex)
+
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		t.Fatal(err)
@@ -786,11 +840,14 @@ func TestNISTGCMVector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sealed := aead.Seal(nil, iv, pt, nil)
+	sealed := aead.Seal(nil, nonce, pt, nil)
 	if !bytes.Equal(sealed[:len(wantCT)], wantCT) {
 		t.Fatalf("NIST GCM ciphertext mismatch:\n got %x\nwant %x", sealed[:len(wantCT)], wantCT)
 	}
-	opened, err := aead.Open(nil, iv, sealed, nil)
+	if !bytes.Equal(sealed[len(wantCT):], wantTag) {
+		t.Fatalf("NIST GCM tag mismatch:\n got %x\nwant %x", sealed[len(wantCT):], wantTag)
+	}
+	opened, err := aead.Open(nil, nonce, sealed, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

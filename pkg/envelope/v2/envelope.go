@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"sync"
 	"time"
 
 	"golang.org/x/crypto/hkdf"
@@ -54,6 +53,10 @@ const (
 	// The receiver rejects larger declared lengths while still reading the
 	// fixed framing only.
 	MaxBodyLen = 64 << 20 // 64 MiB
+
+	// MaxBindingLen bounds the signed binding fields.  It is deliberately
+	// small: these are identifiers/digests, not blobs.
+	MaxBindingLen = 4 << 10 // 4 KiB
 )
 
 // Domain separation prefixes.  The signature domain and the AAD domain are
@@ -65,22 +68,26 @@ const (
 )
 
 var (
-	ErrBadMagic   = errors.New("envelope/v2: bad magic")
-	ErrBadVersion = errors.New("envelope/v2: bad format version")
-	ErrTooShort   = errors.New("envelope/v2: truncated envelope")
-	ErrTooLarge   = errors.New("envelope/v2: body exceeds limit")
-	ErrTrailing   = errors.New("envelope/v2: trailing bytes")
-	ErrCanonical  = errors.New("envelope/v2: non-canonical body")
-	ErrSignature  = errors.New("envelope/v2: signature verification failed")
-	ErrAllowlist  = errors.New("envelope/v2: key not allowed")
-	ErrRevoked    = errors.New("envelope/v2: key revoked")
-	ErrKeyResolve = errors.New("envelope/v2: key resolve failed")
-	ErrReplay     = errors.New("envelope/v2: replay rejected")
-	ErrStale      = errors.New("envelope/v2: outside validity window")
-	ErrAEAD       = errors.New("envelope/v2: aead open failed")
-	ErrBadPayload = errors.New("envelope/v2: invalid payload kind")
-	ErrRand       = errors.New("envelope/v2: random source failed")
-	ErrNonce      = errors.New("envelope/v2: nonce already used")
+	ErrBadMagic     = errors.New("envelope/v2: bad magic")
+	ErrBadVersion   = errors.New("envelope/v2: bad format version")
+	ErrTooShort     = errors.New("envelope/v2: truncated envelope")
+	ErrTooLarge     = errors.New("envelope/v2: body exceeds limit")
+	ErrTrailing     = errors.New("envelope/v2: trailing bytes")
+	ErrCanonical    = errors.New("envelope/v2: non-canonical body")
+	ErrSignature    = errors.New("envelope/v2: signature verification failed")
+	ErrAllowlist    = errors.New("envelope/v2: key not allowed")
+	ErrRevoked      = errors.New("envelope/v2: key revoked")
+	ErrKeyResolve   = errors.New("envelope/v2: key resolve failed")
+	ErrReplay       = errors.New("envelope/v2: replay rejected")
+	ErrSeq          = errors.New("envelope/v2: sequence not increasing")
+	ErrStale        = errors.New("envelope/v2: outside validity window")
+	ErrAEAD         = errors.New("envelope/v2: aead open failed")
+	ErrBadPayload   = errors.New("envelope/v2: invalid payload kind")
+	ErrRand         = errors.New("envelope/v2: random source failed")
+	ErrNonce        = errors.New("envelope/v2: nonce already used")
+	ErrBadBinding   = errors.New("envelope/v2: empty or oversized binding field")
+	ErrNoReplay     = errors.New("envelope/v2: nil replay store")
+	ErrNoNonceStore = errors.New("envelope/v2: nil nonce store")
 )
 
 // ---- interfaces (injection seams) ----
@@ -102,16 +109,51 @@ type KeyResolver interface {
 	// returning key material; it is used during TRUST/ALLOWLIST, before any
 	// replay reservation.
 	State(ctx context.Context, keyKID []byte, keyEpoch uint64) (KeyState, error)
-	// Resolve returns the encryption key for (key_kid, key_epoch) only after
-	// the caller has passed trust and replay checks.
+	// Resolve returns the encryption key for (key_kid, key_epoch).
 	Resolve(ctx context.Context, keyKID []byte, keyEpoch uint64) ([]byte, error)
 }
 
-// ReplayStore reserves a (key_kid, gcm_nonce) pair exactly once, after
-// authentication and trust checks.  Persistent atomic storage is T03; the
-// interface is the seam the runtime injects.
+// ReplayIdentity is the identity that groups nonce uniqueness and sequence
+// monotonicity.  All three components are signed into the envelope, so the
+// grouping cannot be forged.  The GCM key is derived from (key_kid,
+// key_epoch, session_id) through the canonical binding info, so only these
+// fields participate in the group identity.
+type ReplayIdentity struct {
+	KeyKID    []byte
+	KeyEpoch  uint64
+	SessionID string
+}
+
+// ReplayReservation is the opaque token returned by ReplayStore.Reserve.  The
+// verifier releases it when PAYLOAD_VALIDATE (or any later pre-execution
+// step) fails, so one failed envelope cannot consume the nonce/sequence of a
+// later legitimate one.
+type ReplayReservation struct {
+	identity ReplayIdentity
+	nonce    []byte
+	seq      uint64
+	prevSeq  uint64
+	hadPrev  bool
+}
+
+// ReplayStore reserves a (ReplayIdentity, nonce) pair exactly once and
+// enforces an increasing sequence number per identity.  Persistent atomic
+// storage is T03; the interface is the seam the runtime injects.
+//
+// Sequence policy: within one identity group the first accepted seq sets the
+// high-water mark; any later seq <= high-water mark is rejected.  There is no
+// sliding window and no out-of-order acceptance.  A reset can only be caused
+// by a new key_epoch or a new session_id (a new identity).
 type ReplayStore interface {
-	Reserve(ctx context.Context, keyKID, nonce []byte) error
+	Reserve(ctx context.Context, id ReplayIdentity, nonce []byte, seq uint64) (ReplayReservation, error)
+	Rollback(ctx context.Context, r ReplayReservation) error
+}
+
+// NonceStore is the sealing-time cross-instance nonce uniqueness seam.  Seal
+// requires it; a nil store aborts sealing.  T03 wires this to shared
+// persistent storage.  The same ReplayIdentity grouping is used.
+type NonceStore interface {
+	Reserve(ctx context.Context, id ReplayIdentity, nonce []byte) error
 }
 
 // Clock supplies the current time for the validity window checks.
@@ -153,7 +195,7 @@ type header struct {
 }
 
 // VerifiedPayload is the authenticated plaintext plus the header that bound
-// it.  T04 (runtime) uses the metadata to make execution decisions.
+// it.  All header byte slices are copies, not aliases of the input blob.
 type VerifiedPayload struct {
 	Plaintext []byte
 	Header    Context
@@ -165,16 +207,15 @@ type VerifiedPayload struct {
 // deliberately not a key store: the signing key and encryption root key are
 // supplied explicitly and never exposed.
 type Sealer struct {
-	signKey ed25519.PrivateKey
-	encKey  [KeyLen]byte
-	rand    Rand
-
-	mu        sync.Mutex
-	nonceSeen map[string]struct{}
+	signKey    ed25519.PrivateKey
+	encKey     [KeyLen]byte
+	rand       Rand
+	nonceStore NonceStore
 }
 
 // NewSealer builds a Sealer from a 64-byte Ed25519 private key and a 32-byte
-// encryption root key.  Both are copied.
+// encryption root key.  A NonceStore must be supplied via WithNonceStore
+// before Seal.
 func NewSealer(signKey ed25519.PrivateKey, encKey []byte) (*Sealer, error) {
 	if len(signKey) != ed25519.PrivateKeySize {
 		return nil, fmt.Errorf("envelope/v2: ed25519 private key must be %d bytes", ed25519.PrivateKeySize)
@@ -182,13 +223,13 @@ func NewSealer(signKey ed25519.PrivateKey, encKey []byte) (*Sealer, error) {
 	if len(encKey) != KeyLen {
 		return nil, fmt.Errorf("envelope/v2: encryption key must be %d bytes", KeyLen)
 	}
-	s := &Sealer{signKey: append(ed25519.PrivateKey(nil), signKey...), rand: cryptoRand, nonceSeen: make(map[string]struct{})}
+	s := &Sealer{signKey: append(ed25519.PrivateKey(nil), signKey...), rand: cryptoRand}
 	copy(s.encKey[:], encKey)
 	return s, nil
 }
 
-// WithRand injects the random source used for salt and nonce.  Tests use it
-// to force uniqueness failures and random-source failures.
+// WithRand injects the random source used for salt and nonce.  Test-only;
+// not safe for concurrent mutation after the Sealer is shared.
 func (s *Sealer) WithRand(r Rand) *Sealer {
 	if r == nil {
 		r = cryptoRand
@@ -197,13 +238,26 @@ func (s *Sealer) WithRand(r Rand) *Sealer {
 	return s
 }
 
+// WithNonceStore injects the shared cross-instance nonce uniqueness store.
+func (s *Sealer) WithNonceStore(ns NonceStore) *Sealer {
+	s.nonceStore = ns
+	return s
+}
+
 // Seal encrypts plaintext under the supplied Context and returns the complete
-// signed envelope.  Any random-source failure aborts without emitting a
-// partial envelope.
+// signed envelope.  The Context is validated first; a random-source failure
+// or a nonce-store conflict aborts without emitting a partial envelope.
 func (s *Sealer) Seal(ctx context.Context, plaintext []byte, c Context) ([]byte, error) {
 	if s.rand == nil {
 		s.rand = cryptoRand
 	}
+	if s.nonceStore == nil {
+		return nil, ErrNoNonceStore
+	}
+	if err := validateContext(c); err != nil {
+		return nil, err
+	}
+
 	var salt [SaltLen]byte
 	if err := s.rand(salt[:]); err != nil {
 		return nil, fmt.Errorf("%w: salt: %v", ErrRand, err)
@@ -212,14 +266,11 @@ func (s *Sealer) Seal(ctx context.Context, plaintext []byte, c Context) ([]byte,
 	if err := s.rand(nonce[:]); err != nil {
 		return nil, fmt.Errorf("%w: nonce: %v", ErrRand, err)
 	}
-	s.mu.Lock()
-	nonceKey := string(nonce[:])
-	if _, ok := s.nonceSeen[nonceKey]; ok {
-		s.mu.Unlock()
-		return nil, ErrNonce
+
+	id := replayIdentity(c)
+	if err := s.nonceStore.Reserve(ctx, id, nonce[:]); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrNonce, err)
 	}
-	s.nonceSeen[nonceKey] = struct{}{}
-	s.mu.Unlock()
 
 	h := header{ctx: c, salt: salt, nonce: nonce}
 	hdr := encodeHeader(h)
@@ -256,6 +307,7 @@ func (s *Sealer) Seal(ctx context.Context, plaintext []byte, c Context) ([]byte,
 // TrustBundle is the set of trust decisions the verifier may consult.  The
 // VerifyKeys map is keyed by signing_kid and holds the Ed25519 public keys
 // that are trusted for that kid; the KeyResolver owns encryption-key state.
+// Replay must be non-nil.
 type TrustBundle struct {
 	VerifyKeys map[string]ed25519.PublicKey
 	Resolver   KeyResolver
@@ -274,7 +326,8 @@ func NewVerifier(tb TrustBundle) *Verifier {
 	return &Verifier{tb: tb, clock: time.Now, rand: cryptoRand}
 }
 
-// WithClock injects the validity-window clock.
+// WithClock injects the validity-window clock.  Test-only; not safe for
+// concurrent mutation after the Verifier is shared.
 func (v *Verifier) WithClock(c Clock) *Verifier {
 	if c == nil {
 		c = time.Now
@@ -284,7 +337,7 @@ func (v *Verifier) WithClock(c Clock) *Verifier {
 }
 
 // WithRand injects the random source (reserved for future key derivation
-// seams; verification itself is deterministic).
+// seams; verification itself is deterministic).  Test-only.
 func (v *Verifier) WithRand(r Rand) *Verifier {
 	if r == nil {
 		r = cryptoRand
@@ -293,11 +346,15 @@ func (v *Verifier) WithRand(r Rand) *Verifier {
 	return v
 }
 
-// VerifyAndOpen authenticates and decrypts a blob.  The state machine order is
-// fixed: STRUCTURAL -> VERIFY -> TRUST/ALLOWLIST -> REPLAY_RESERVE ->
-// KEY_RESOLVE -> AEAD_OPEN -> PAYLOAD_VALIDATE.  Internal fields are parsed
-// only after the signature verifies, and the replay store is only touched
-// after authentication and trust checks.
+// VerifyAndOpen authenticates and decrypts a blob.  The state machine order is:
+//
+//	STRUCTURAL -> VERIFY -> TRUST/ALLOWLIST -> KEY_RESOLVE -> AEAD_OPEN
+//	  -> REPLAY_RESERVE -> PAYLOAD_VALIDATE
+//
+// Internal fields are parsed only after the signature verifies.  Replay state
+// is reserved only after AEAD authentication succeeds, and is rolled back if
+// PAYLOAD_VALIDATE fails, so one failed envelope cannot consume the nonce or
+// sequence of a later legitimate one.
 func (v *Verifier) VerifyAndOpen(ctx context.Context, blob []byte) (VerifiedPayload, error) {
 	var zero VerifiedPayload
 
@@ -336,8 +393,7 @@ func (v *Verifier) VerifyAndOpen(ctx context.Context, blob []byte) (VerifiedPayl
 		return zero, err
 	}
 
-	// TRUST/ALLOWLIST: key_kid and epoch lifecycle.  State is checked here,
-	// before any replay reservation and before key material is returned.
+	// TRUST/ALLOWLIST: key_kid and epoch lifecycle.
 	if v.tb.Resolver == nil {
 		return zero, fmt.Errorf("%w: no resolver", ErrKeyResolve)
 	}
@@ -358,14 +414,7 @@ func (v *Verifier) VerifyAndOpen(ctx context.Context, blob []byte) (VerifiedPayl
 		return zero, ErrStale
 	}
 
-	// REPLAY_RESERVE: only after authentication + trust.
-	if v.tb.Replay != nil {
-		if err := v.tb.Replay.Reserve(ctx, h.ctx.KeyKID, h.nonce[:]); err != nil {
-			return zero, fmt.Errorf("%w: %v", ErrReplay, err)
-		}
-	}
-
-	// KEY_RESOLVE + AEAD_OPEN.
+	// KEY_RESOLVE.
 	key, err := v.tb.Resolver.Resolve(ctx, h.ctx.KeyKID, h.ctx.KeyEpoch)
 	if err != nil {
 		return zero, fmt.Errorf("%w: %v", ErrKeyResolve, err)
@@ -373,6 +422,8 @@ func (v *Verifier) VerifyAndOpen(ctx context.Context, blob []byte) (VerifiedPayl
 	if len(key) != KeyLen {
 		return zero, fmt.Errorf("%w: bad key length", ErrKeyResolve)
 	}
+
+	// AEAD_OPEN.
 	hdr := encodeHeader(h)
 	derived, err := deriveKey(key, h.salt[:], hdr)
 	if err != nil {
@@ -387,12 +438,22 @@ func (v *Verifier) VerifyAndOpen(ctx context.Context, blob []byte) (VerifiedPayl
 		return zero, ErrAEAD
 	}
 
-	// PAYLOAD_VALIDATE.
-	if err := validatePayload(h.ctx); err != nil {
+	// REPLAY_RESERVE: only after authentication + trust + AEAD success.
+	if v.tb.Replay == nil {
+		return zero, ErrNoReplay
+	}
+	res, err := v.tb.Replay.Reserve(ctx, replayIdentity(h.ctx), h.nonce[:], h.ctx.Seq)
+	if err != nil {
 		return zero, err
 	}
 
-	return VerifiedPayload{Plaintext: pt, Header: h.ctx}, nil
+	// PAYLOAD_VALIDATE.  Release the replay reservation on failure.
+	if err := validatePayload(h.ctx); err != nil {
+		_ = v.tb.Replay.Rollback(ctx, res)
+		return zero, err
+	}
+
+	return VerifiedPayload{Plaintext: pt, Header: cloneContext(h.ctx)}, nil
 }
 
 // ---- framing ----
@@ -471,8 +532,9 @@ func encodeBody(h header, ct, tag []byte) []byte {
 
 // decodeBody strictly parses the canonical body and rejects any reorder,
 // duplicate, unknown field, or non-canonical length (including leftover
-// bytes).  It returns the parsed header, ciphertext and tag without copying
-// the ciphertext.
+// bytes).  It returns the parsed header, ciphertext and tag.  The returned
+// byte slices may alias the input body; VerifyAndOpen copies the ones it
+// exposes.
 func decodeBody(body []byte) (header, []byte, []byte, error) {
 	var h header
 	rest := body
@@ -598,7 +660,6 @@ func decodeBody(body []byte) (header, []byte, []byte, error) {
 	}
 	copy(h.nonce[:], v)
 
-	// ciphertext_len + ciphertext
 	var ctLen uint32
 	if ctLen, err = readU32(); err != nil {
 		return h, nil, nil, err
@@ -610,7 +671,6 @@ func decodeBody(body []byte) (header, []byte, []byte, error) {
 	if uint32(len(ct)) != ctLen {
 		return h, nil, nil, ErrCanonical
 	}
-	// tag
 	tag, err = readTLV()
 	if err != nil {
 		return h, nil, nil, err
@@ -689,7 +749,23 @@ func cryptoRand(b []byte) error {
 	return err
 }
 
+func replayIdentity(c Context) ReplayIdentity {
+	return ReplayIdentity{KeyKID: append([]byte(nil), c.KeyKID...), KeyEpoch: c.KeyEpoch, SessionID: c.SessionID}
+}
+
+func cloneContext(c Context) Context {
+	out := c
+	out.SigningKID = append([]byte(nil), c.SigningKID...)
+	out.KeyKID = append([]byte(nil), c.KeyKID...)
+	out.DeviceIDHash = append([]byte(nil), c.DeviceIDHash...)
+	out.CapsDigest = append([]byte(nil), c.CapsDigest...)
+	return out
+}
+
 func validateHeader(h header) error {
+	if err := validateContext(h.ctx); err != nil {
+		return err
+	}
 	if h.ctx.NotAfter <= h.ctx.IssuedAt {
 		return ErrStale
 	}
@@ -703,9 +779,47 @@ func validatePayload(c Context) error {
 	return nil
 }
 
-// Seal is the package-level convenience form of (*Sealer).Seal.  It builds a
-// throwaway Sealer from the supplied keys and uses the cryptographic random
-// source.
+// validateContext enforces the mandatory binding fields.  All of these are
+// signed; rejecting empty/oversized values prevents the ATK-01 class of
+// unbound envelopes from ever reaching key resolution or replay reservation.
+func validateContext(c Context) error {
+	strings := map[string]string{
+		"build_id":     c.BuildID,
+		"server_id":    c.ServerID,
+		"component_id": c.ComponentID,
+		"artifact_id":  c.ArtifactID,
+		"session_id":   c.SessionID,
+		"payload_kind": c.PayloadKind,
+		"engine_id":    c.EngineID,
+	}
+	bytes := map[string][]byte{
+		"signing_kid":    c.SigningKID,
+		"key_kid":        c.KeyKID,
+		"device_id_hash": c.DeviceIDHash,
+		"caps_digest":    c.CapsDigest,
+	}
+	for name, v := range strings {
+		if len(v) == 0 {
+			return fmt.Errorf("%w: %s empty", ErrBadBinding, name)
+		}
+		if len(v) > MaxBindingLen {
+			return fmt.Errorf("%w: %s too long", ErrBadBinding, name)
+		}
+	}
+	for name, v := range bytes {
+		if len(v) == 0 {
+			return fmt.Errorf("%w: %s empty", ErrBadBinding, name)
+		}
+		if len(v) > MaxBindingLen {
+			return fmt.Errorf("%w: %s too long", ErrBadBinding, name)
+		}
+	}
+	return nil
+}
+
+// Seal is the package-level convenience form of (*Sealer).Seal.  The supplied
+// sealer gets no NonceStore, so this form aborts with ErrNoNonceStore; use a
+// configured Sealer for production sealing.
 func Seal(ctx context.Context, plaintext []byte, c Context, signKey ed25519.PrivateKey, encKey []byte) ([]byte, error) {
 	s, err := NewSealer(signKey, encKey)
 	if err != nil {
