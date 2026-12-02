@@ -57,6 +57,16 @@ examples/loader      加载器演示
 docs/                技术文档
 ```
 
+## 旧版 A/B 路径
+
+`pkg/protect` 的 A/B 组合只用于旧载荷的数据保护与代码混淆，**不是认证或
+授权边界，也不能作为代码执行入口**。`Loader.Run` 和 `Loader.LoadAndRun`
+固定返回 `protect.ErrUnauthenticatedExecution`；解密成功不等于获准执行。
+
+唯一支持的执行路径是：envelope/v2 完成验签、绑定和重放检查并返回
+`VerifiedPayload`，再交给 `pkg/runtime.Loader.Execute`。业务代码不得直接
+把解密结果或 VM 字节码送入执行器。
+
 ## 设计原则
 
 **客户端不持有任何长期密钥。**

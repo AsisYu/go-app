@@ -74,19 +74,25 @@ func TestProgramKeyRequiresAdminToken(t *testing.T) {
 		adminToken: "test-admin-token",
 	}
 
-	// 未授权请求必须 401，且响应体绝不包含密钥本体。
 	req := httptest.NewRequest(http.MethodPost, "/program/key",
 		strings.NewReader(`{"payload":"x","key_ref":"y"}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
 	s.handleProgramKey(rec, req)
 
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthorized /program/key status = %d, want 401", rec.Code)
+	if rec.Code != http.StatusUnauthorized && rec.Code != http.StatusForbidden {
+		t.Fatalf("unauthorized /program/key status = %d, want 401 or 403", rec.Code)
 	}
-	if strings.Contains(rec.Body.String(), masterB64) {
-		t.Fatal("unauthorized response must not return key material")
+	assertNoRecoverableKeyMaterial(t, rec.Body.Bytes(), master, masterB64)
+
+	req = httptest.NewRequest(http.MethodPost, "/program/key", nil)
+	req.Header.Set("Authorization", "Bearer wrong-token")
+	rec = httptest.NewRecorder()
+	s.handleProgramKey(rec, req)
+	if rec.Code != http.StatusUnauthorized && rec.Code != http.StatusForbidden {
+		t.Fatalf("wrong token /program/key status = %d, want 401 or 403", rec.Code)
 	}
+	assertNoRecoverableKeyMaterial(t, rec.Body.Bytes(), master, masterB64)
 }
 
 func TestProgramKeyAuthenticatedStillReturnsNoMaterial(t *testing.T) {
@@ -105,9 +111,7 @@ func TestProgramKeyAuthenticatedStillReturnsNoMaterial(t *testing.T) {
 	if rec.Code != http.StatusGone {
 		t.Fatalf("authenticated /program/key status = %d, want 410", rec.Code)
 	}
-	if strings.Contains(rec.Body.String(), masterB64) {
-		t.Fatal("authenticated /program/key response must not contain key material")
-	}
+	assertNoRecoverableKeyMaterial(t, rec.Body.Bytes(), master, masterB64)
 	get := httptest.NewRequest(http.MethodGet, "/program/key", nil)
 	get.Header.Set("Authorization", "Bearer test-admin-token")
 	getRec := httptest.NewRecorder()
@@ -123,7 +127,7 @@ func TestProgramKeyAuthenticatedStillReturnsNoMaterial(t *testing.T) {
 	}
 }
 
-func TestVerifyResponseDoesNotLeakKeyMaterial(t *testing.T) {
+func TestVerifyResponseContainsNoRecoverableKeyMaterial(t *testing.T) {
 	master := []byte("0123456789abcdef0123456789abcdef")
 	masterB64 := base64.RawURLEncoding.EncodeToString(master)
 	dir := t.TempDir()
@@ -151,18 +155,97 @@ func TestVerifyResponseDoesNotLeakKeyMaterial(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("verify status = %d, body %s", rec.Code, rec.Body.String())
 	}
-	var response struct {
-		Payload string `json:"payload"`
-	}
+	var response map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(response.Payload)
-	if err != nil {
-		t.Fatal(err)
+	for _, field := range []string{"lease", "server_pub", "session_id"} {
+		if _, ok := response[field]; !ok {
+			t.Fatalf("verify response missing %q: %s", field, rec.Body.String())
+		}
 	}
-	if strings.Contains(string(payload), masterB64) || strings.Contains(string(payload), "decrypt_key") {
-		t.Fatalf("verify response leaked recoverable key material: %s", payload)
+	if _, ok := response["payload"]; ok {
+		t.Fatal("verify response retained the legacy plaintext-key payload field")
+	}
+	assertNoRecoverableKeyMaterial(t, rec.Body.Bytes(), master, masterB64)
+}
+
+func assertNoRecoverableKeyMaterial(t *testing.T, response, master []byte, masterB64 string) {
+	t.Helper()
+	if bytes.Contains(response, []byte(masterB64)) {
+		t.Fatal("response contains the base64 master key")
+	}
+	var doc any
+	if err := json.Unmarshal(response, &doc); err != nil {
+		t.Fatalf("decode response: %v; body=%s", err, response)
+	}
+	assertValueHasNoKeyMaterial(t, doc, master, 0)
+}
+
+func assertValueHasNoKeyMaterial(t *testing.T, value any, master []byte, depth int) {
+	t.Helper()
+	if depth > 8 {
+		t.Fatal("nested response is too deep to audit")
+	}
+	switch v := value.(type) {
+	case map[string]any:
+		for field, child := range v {
+			if isSecretKeyField(field) {
+				t.Fatalf("response contains recoverable key field %q", field)
+			}
+			assertValueHasNoKeyMaterial(t, child, master, depth+1)
+		}
+	case []any:
+		for _, child := range v {
+			assertValueHasNoKeyMaterial(t, child, master, depth+1)
+		}
+	case string:
+		if v == base64.RawURLEncoding.EncodeToString(master) ||
+			v == base64.URLEncoding.EncodeToString(master) ||
+			v == base64.RawStdEncoding.EncodeToString(master) ||
+			v == base64.StdEncoding.EncodeToString(master) {
+			t.Fatal("response contains encoded master key material")
+		}
+		for _, enc := range []*base64.Encoding{
+			base64.RawURLEncoding,
+			base64.URLEncoding,
+			base64.RawStdEncoding,
+			base64.StdEncoding,
+		} {
+			decoded, err := enc.DecodeString(v)
+			if err != nil {
+				continue
+			}
+			if bytes.Equal(decoded, master) {
+				t.Fatal("response contains recoverable master key material")
+			}
+			trimmed := bytes.TrimSpace(decoded)
+			if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[' || trimmed[0] == '"') {
+				var nested any
+				if json.Unmarshal(trimmed, &nested) == nil {
+					assertValueHasNoKeyMaterial(t, nested, master, depth+1)
+				}
+			}
+		}
+	}
+}
+
+func isSecretKeyField(field string) bool {
+	normalized := strings.ToLower(field)
+	normalized = strings.ReplaceAll(normalized, "_", "")
+	normalized = strings.ReplaceAll(normalized, "-", "")
+	if strings.Contains(normalized, "secret") || strings.Contains(normalized, "masterkey") {
+		return true
+	}
+	if !strings.Contains(normalized, "key") {
+		return false
+	}
+	switch normalized {
+	case "serverpub", "ephemeralpub", "signingpub", "publickey",
+		"keykid", "keyepoch", "keyversion", "keyopcodes":
+		return false
+	default:
+		return true
 	}
 }
 

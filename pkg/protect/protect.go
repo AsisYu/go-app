@@ -25,17 +25,18 @@ import (
 
 // 保护相关错误。调用方据此区分「数据损坏」与「授权失败」。
 var (
-	ErrKeyUnavailable     = errors.New("protect: key service unreachable")
-	ErrKeyDenied          = errors.New("protect: key request denied")
-	ErrDecrypt            = errors.New("protect: payload decryption failed")
-	ErrIntegrity          = errors.New("protect: payload integrity mismatch")
-	ErrVMUnsupported      = errors.New("protect: vm opcode unsupported")
-	ErrLicenseExpired     = errors.New("protect: license expired")
-	ErrProtectionDisabled = errors.New("protect: protection layer disabled")
-	ErrNoDecryptor        = errors.New("protect: decryptor not configured")
-	ErrNoKeySource        = errors.New("protect: key source not configured")
-	ErrKeyUnsupported     = errors.New("protect: plaintext key delivery unsupported")
-	ErrNoVM               = errors.New("protect: vm not configured")
+	ErrKeyUnavailable           = errors.New("protect: key service unreachable")
+	ErrKeyDenied                = errors.New("protect: key request denied")
+	ErrDecrypt                  = errors.New("protect: payload decryption failed")
+	ErrIntegrity                = errors.New("protect: payload integrity mismatch")
+	ErrVMUnsupported            = errors.New("protect: vm opcode unsupported")
+	ErrLicenseExpired           = errors.New("protect: license expired")
+	ErrProtectionDisabled       = errors.New("protect: protection layer disabled")
+	ErrNoDecryptor              = errors.New("protect: decryptor not configured")
+	ErrNoKeySource              = errors.New("protect: key source not configured")
+	ErrKeyUnsupported           = errors.New("protect: plaintext key delivery unsupported")
+	ErrNoVM                     = errors.New("protect: vm not configured")
+	ErrUnauthenticatedExecution = errors.New("protect: legacy execution disabled; use envelope/v2 and runtime.Loader.Execute")
 )
 
 // Payload 是一份受保护的载荷。它可以是脚本、配置、任意字节。

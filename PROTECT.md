@@ -13,6 +13,16 @@ B 维度  代码虚拟化   → exe 里没有可读逻辑
 A 解决"数据被别人拿走"，B 解决"逻辑被别人看懂"。
 两者可独立启用，也可叠加。
 
+## 旧版 A/B 不是执行入口
+
+A/B 组合是数据保护与代码混淆层，**不是认证或授权边界，不能作为代码执行
+入口**。`pkg/protect.Loader.Run` 与 `LoadAndRun` 固定返回
+`ErrUnauthenticatedExecution`；即使解密成功，也不能据此执行载荷。
+
+唯一受支持的执行路径是 envelope/v2 验签、绑定与重放检查产生的
+`VerifiedPayload`，再由 `pkg/runtime.Loader.Execute` 执行。不要把这个旧路径
+重新接回 `examples/loader`、`cmd/app-client` 或其他生产入口。
+
 ## 为什么原产品失败了
 
 | 失败点 | 后果 | 本框架的做法 |
@@ -28,7 +38,7 @@ A 解决"数据被别人拿走"，B 解决"逻辑被别人看懂"。
 ```
 pkg/protect/
   protect.go        接口定义（Decryptor / KeySource / VM / Packer / Environment）
-  loader.go         运行时编排：Load(解密) → Run(执行)，用后擦除
+  loader.go         旧载荷解密；Run/LoadAndRun 固定拒绝未认证执行
   a/encryptor.go    A 维度实现：AES-256-GCM + HKDF，含格式版本与域分离
   b/b1/vm.go        B1：直通执行 + 跳转表扰动 + 噪声段（1 天工作量）
   b/b2/vm.go        B2：控制流平坦化 + 不透明谓词（2 周工作量）
@@ -54,7 +64,7 @@ NVPROTECT_MASTER=<打包时打印的密钥> go run ./examples/hello
 ```
 [boot] protect[[A:aes256-gcm+hkdf/v1 K:static/test-only B:nvvm-v1/b1]]
 [A ok] 解密 60 字节，keyRef="default"
-[B ok] VM 执行完成，调用 0 次，输出 8 段
+[B blocked] A/B 只是混淆层；执行必须经过 envelope/v2 与 pkg/runtime
 [done] 全部保护环节通过
 ```
 
@@ -104,7 +114,8 @@ AEAD = AES-256-GCM(AAD = 上面整个头部)
 
 **注意：B1/B2/B3 是混淆，不是安全边界。** 混淆永远可能被绕过，
 不得用来替代 envelope/v2 的验签、绑定与重放检查。
-真正的保护来自 A —— 没有密钥，密文就是随机字节。
+A/B 整体同样不是认证边界；真正的执行授权只来自 envelope/v2 的验签、
+绑定和重放检查。
 
 ## 二次开发接口
 
@@ -138,14 +149,18 @@ func (s *hsmSource) Fetch(ctx context.Context, p protect.Payload) ([]byte, error
 loader := protect.NewLoader(protect.LoaderConfig{
     Decryptor: protoa.New(),
     KeySource: transport.NewHTTPSource(keyURL, deviceID, buildID),
-    VM:        b2.New(),
-    Options:   protect.Options{EnableA: true, EnableB: true, VMLevel: 2},
+    Options:   protect.Options{EnableA: true},
 })
 
-if err := loader.LoadAndRun(ctx, Payload(), env); err != nil {
+plain, err := loader.Load(ctx, Payload())
+if err != nil {
     os.Exit(1)
 }
+defer wipe(plain)
 ```
+
+以上只能解密旧载荷，不能执行。执行的唯一入口是 `pkg/runtime`：先让
+envelope/v2 返回 `VerifiedPayload`，再调用 `Loader.Execute`。
 
 ## 生产环境必做
 

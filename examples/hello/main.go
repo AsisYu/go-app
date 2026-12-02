@@ -1,4 +1,7 @@
-// Command hello 演示 A+B 保护的完整运行时流程。
+// Command hello 演示旧版 A+B 载荷的打包与解密。
+//
+// A/B 是数据保护/混淆层，不是认证边界，也不能直接执行。真实加载器必须
+// 通过 envelope/v2 验签并使用 pkg/runtime 执行。
 //
 // 运行前先用 packer 生成 payload_gen.go：
 //
@@ -67,20 +70,15 @@ func run(masterB64 string, p protect.Payload, level int) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
+	plain, err := loader.Load(ctx, p)
+	if err != nil {
+		return fmt.Errorf("[fail] A 维度解密失败: %w", err)
+	}
+	defer wipeMemory(plain)
+	fmt.Printf("[A ok] 解密 %d 字节，keyRef=%q\n", len(plain), p.KeyRef)
 	if level > 0 {
-		env := &demoEnv{}
-		if err := loader.LoadAndRun(ctx, p, env); err != nil {
-			return fmt.Errorf("[fail] B 维度执行失败: %w", err)
-		}
-		fmt.Printf("[B ok] VM 执行完成，调用 %d 次，输出 %d 段\n",
-			len(env.calls), len(env.writes))
+		fmt.Println("[B blocked] A/B 只是混淆层；执行必须经过 envelope/v2 与 pkg/runtime")
 	} else {
-		plain, err := loader.Load(ctx, p)
-		if err != nil {
-			return fmt.Errorf("[fail] A 维度解密失败: %w", err)
-		}
-		defer wipeMemory(plain)
-		fmt.Printf("[A ok] 解密 %d 字节，keyRef=%q\n", len(plain), p.KeyRef)
 		fmt.Printf("[A ok] 内容前 60 字节: %q\n", truncate(plain, 60))
 	}
 

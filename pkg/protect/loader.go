@@ -1,4 +1,8 @@
-// Package protect 的 Loader：把 A 与 B 串起来的运行时入口。
+// Package protect 的 Loader：旧版 A/B 载荷的解密与兼容入口。
+//
+// A/B 只提供数据保护/混淆，不是认证或授权边界，也不能作为执行入口。
+// 所有代码执行必须先把 envelope/v2 载荷验签、绑定并解包为
+// VerifiedPayload，再交给 runtime.Loader.Execute。
 package protect
 
 import (
@@ -50,30 +54,16 @@ func (l *Loader) Load(ctx context.Context, p Payload) ([]byte, error) {
 	return l.cfg.Decryptor.Decrypt(key, p)
 }
 
-// Run 执行已解密的载荷。若发生过解密，调用方应传递 Load 的返回值。
-//
-// EnableB=false 不再是“静默不执行”，而是返回 ErrProtectionDisabled。
+// Run 永远拒绝执行。保留这个方法是为了让旧调用方得到明确的迁移错误，
+// 而不是静默降级或继续走一条没有 envelope/v2 认证的执行旁路。
 func (l *Loader) Run(ctx context.Context, code []byte, env Environment) error {
-	if !l.cfg.Options.EnableB {
-		return ErrProtectionDisabled
-	}
-	if l.cfg.VM == nil {
-		return ErrNoVM
-	}
-	return l.cfg.VM.Run(ctx, code, env)
+	return ErrUnauthenticatedExecution
 }
 
-// LoadAndRun 是 Load + Run 的便捷组合。
-//
-// 注意：它会用后立即擦除明文。若调用方需要在 Run 之外访问数据，
-// 应分别调用 Load 与 Run。
+// LoadAndRun 永远拒绝执行，也不会请求密钥。旧版调用方必须迁移到
+// envelope/v2 + runtime.Loader.Execute，不能把“解密成功”当作“已授权”。
 func (l *Loader) LoadAndRun(ctx context.Context, p Payload, env Environment) error {
-	plain, err := l.Load(ctx, p)
-	if err != nil {
-		return err
-	}
-	defer wipe(plain)
-	return l.Run(ctx, plain, env)
+	return ErrUnauthenticatedExecution
 }
 
 // Description 返回当前启用的保护组合，便于日志与自检。

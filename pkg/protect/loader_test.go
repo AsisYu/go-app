@@ -25,12 +25,14 @@ func (d *fakeDecryptor) Decrypt(key []byte, p Payload) ([]byte, error) {
 }
 
 type fakeSource struct {
-	key []byte
-	err error
+	key     []byte
+	err     error
+	fetched bool
 }
 
 func (s *fakeSource) Name() string { return "fake-src" }
 func (s *fakeSource) Fetch(ctx context.Context, p Payload) ([]byte, error) {
+	s.fetched = true
 	if s.err != nil {
 		return nil, s.err
 	}
@@ -105,21 +107,57 @@ func TestLoadRejectsWhenADisabled(t *testing.T) {
 	}
 }
 
-func TestRunRejectsWhenBDisabled(t *testing.T) {
+func TestRunRejectsLegacyExecutionWhenBDisabled(t *testing.T) {
 	vm := &fakeVM{}
 	l := NewLoader(LoaderConfig{VM: vm, Options: Options{EnableB: false}})
-	if err := l.Run(context.Background(), []byte("x"), nil); !errors.Is(err, ErrProtectionDisabled) {
-		t.Fatalf("expected ErrProtectionDisabled, got %v", err)
+	if err := l.Run(context.Background(), []byte("x"), nil); !errors.Is(err, ErrUnauthenticatedExecution) {
+		t.Fatalf("expected ErrUnauthenticatedExecution, got %v", err)
 	}
 	if vm.ran {
 		t.Fatal("VM must not run when B disabled")
 	}
 }
 
-func TestRunRequiresVM(t *testing.T) {
+func TestRunRejectsLegacyExecutionWithoutVM(t *testing.T) {
 	l := NewLoader(LoaderConfig{Options: Options{EnableB: true}})
-	if err := l.Run(context.Background(), []byte("x"), nil); err == nil {
-		t.Fatal("missing VM must fail")
+	if err := l.Run(context.Background(), []byte("x"), nil); !errors.Is(err, ErrUnauthenticatedExecution) {
+		t.Fatalf("expected ErrUnauthenticatedExecution, got %v", err)
+	}
+}
+
+func TestRunRejectsUnauthenticatedLegacyExecution(t *testing.T) {
+	vm := &fakeVM{}
+	l := NewLoader(LoaderConfig{
+		VM:      vm,
+		Options: Options{EnableB: true},
+	})
+	err := l.Run(context.Background(), []byte("raw-protected-code"), &testEnvironment{})
+	if !errors.Is(err, ErrUnauthenticatedExecution) {
+		t.Fatalf("Run error = %v, want ErrUnauthenticatedExecution", err)
+	}
+	if vm.ran {
+		t.Fatal("legacy Loader.Run must not execute code without envelope/v2 authentication")
+	}
+}
+
+func TestLoadAndRunRejectsUnauthenticatedLegacyExecution(t *testing.T) {
+	vm := &fakeVM{}
+	source := &fakeSource{key: make([]byte, 32)}
+	l := NewLoader(LoaderConfig{
+		Decryptor: &fakeDecryptor{},
+		KeySource: source,
+		VM:        vm,
+		Options:   Options{EnableA: true, EnableB: true},
+	})
+	err := l.LoadAndRun(context.Background(), Payload{Cipher: []byte("cipher")}, &testEnvironment{})
+	if !errors.Is(err, ErrUnauthenticatedExecution) {
+		t.Fatalf("LoadAndRun error = %v, want ErrUnauthenticatedExecution", err)
+	}
+	if source.fetched {
+		t.Fatal("LoadAndRun must reject before fetching key material")
+	}
+	if vm.ran {
+		t.Fatal("legacy LoadAndRun must not execute code without envelope/v2 authentication")
 	}
 }
 
@@ -135,28 +173,6 @@ func TestDescriptionListsComponents(t *testing.T) {
 		if !bytes.Contains([]byte(d), []byte(want)) {
 			t.Fatalf("description %q missing %q", d, want)
 		}
-	}
-}
-
-func TestLoadAndRunWipesPlaintext(t *testing.T) {
-	key := make([]byte, 32)
-	rand.Read(key)
-	vm := &fakeVM{}
-	l := NewLoader(LoaderConfig{
-		Decryptor: &fakeDecryptor{},
-		KeySource: &fakeSource{key: key},
-		VM:        vm,
-		Options:   Options{EnableA: true, EnableB: true},
-	})
-	payload := []byte("secret-code")
-	if err := l.LoadAndRun(context.Background(), Payload{Cipher: payload}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if !vm.ran {
-		t.Fatal("VM should have run")
-	}
-	if !bytes.Equal(vm.code, payload) {
-		t.Fatalf("VM got %q", vm.code)
 	}
 }
 
@@ -192,3 +208,9 @@ func TestDefaultOptions(t *testing.T) {
 }
 
 var _ = time.Now
+
+type testEnvironment struct{}
+
+func (*testEnvironment) Call(name string, args []Value) ([]Value, error) { return nil, nil }
+func (*testEnvironment) Write(b []byte) error                            { return nil }
+func (*testEnvironment) Now() time.Time                                  { return time.Unix(0, 0) }

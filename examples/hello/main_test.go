@@ -55,7 +55,7 @@ func TestRunDecryptsPayload(t *testing.T) {
 	}
 }
 
-func TestRunExecutesB2Payload(t *testing.T) {
+func TestRunDecryptsB2PayloadWithoutExecutingIt(t *testing.T) {
 	master := testMaster()
 	compiled, err := b2.NewCompiler().Compile([]byte("hello\nworld\n"))
 	if err != nil {

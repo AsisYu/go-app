@@ -3,6 +3,11 @@
 > 你的思路：用信封下发原程序，exe 只是解密器 + 加载器。
 > 这个方向比我之前做的「加壳」对得多。
 
+旧版 A/B 载荷只做数据保护与混淆，**不是认证或授权边界，也不能作为执行
+入口**。`protect.Loader.Run` 和 `LoadAndRun` 固定返回
+`ErrUnauthenticatedExecution`。本文描述的所有执行都只允许经过 envelope/v2
+验签、绑定和重放检查后，由 `runtime.Loader.Execute` 发起。
+
 ## 架构
 
 ```
@@ -70,7 +75,8 @@
 ```
 
 **验签在解析与执行之前**：旧 payload/signature/key_ref 字段没有执行入口，
-篡改或删除 v2 envelope 都会在进入 runtime 前失败。
+篡改或删除 v2 envelope 都会在进入 runtime 前失败。旧 A/B 的
+`protect.Loader.Run` 也同样固定拒绝，不能作为绕过路径。
 
 ## 负面测试结果
 
@@ -96,7 +102,7 @@
 
 ```
 pkg/runtime/
-  runtime.go       加载器核心（Engine/Fetcher/Verifier 均为接口）
+  runtime.go       唯一执行入口：只接受 envelope/v2 VerifiedPayload
   js/engine.go     goja 实现（沙箱 + 超时中断 + 屏蔽危险全局）
   fake/engine.go   零依赖实现（测试用）
 cmd/server/        /program 下发与签名密钥租约端点
