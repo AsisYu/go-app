@@ -6,6 +6,7 @@ package signing
 import (
 	"crypto/ed25519"
 	"fmt"
+	"time"
 
 	"github.com/AsisYu/go-app/pkg/trust"
 )
@@ -40,6 +41,9 @@ func SignManifest(rootPriv ed25519.PrivateKey, m trust.SigningManifest) ([]byte,
 	}
 	if m.IssuedAt <= 0 || m.NotAfter <= m.IssuedAt {
 		return nil, fmt.Errorf("%w: invalid validity window", trust.ErrManifestInvalid)
+	}
+	if m.NotAfter-m.IssuedAt > int64(trust.MaxSigningManifestTTL/time.Second) {
+		return nil, fmt.Errorf("%w: validity window exceeds %s", trust.ErrManifestInvalid, trust.MaxSigningManifestTTL)
 	}
 	if len(m.Kids) > trust.MaxSigningManifestKids {
 		return nil, fmt.Errorf("%w: invalid kid count %d", trust.ErrManifestInvalid, len(m.Kids))

@@ -81,3 +81,21 @@ func TestSignManifestRoundTrip(t *testing.T) {
 		t.Fatalf("signed manifest must verify: %v", err)
 	}
 }
+
+func TestSignManifestRejectsTTLAboveFiveMinutes(t *testing.T) {
+	_, rootPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1_800_000_000, 0)
+	m := trust.SigningManifest{
+		Version:    trust.SigningManifestVersion,
+		Generation: 10,
+		IssuedAt:   now.Unix(),
+		NotAfter:   now.Add(trust.DefaultSigningManifestTTL + time.Second).Unix(),
+	}
+
+	if _, err := SignManifest(rootPriv, m); !errors.Is(err, trust.ErrManifestInvalid) {
+		t.Fatalf("manifest TTL above five minutes: got %v, want ErrManifestInvalid", err)
+	}
+}

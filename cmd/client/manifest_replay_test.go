@@ -247,6 +247,131 @@ func TestFetchLeaseVerifierRejectsExpiredSigningManifest(t *testing.T) {
 	}
 }
 
+func TestLeaseVerificationRefreshesExpiredSigningManifest(t *testing.T) {
+	rootPub, rootPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := newReplaySigner(t, "signing-refreshed")
+	now := time.Now()
+	response := newReplaySigningKeysResponse(t, rootPriv, replayManifest{
+		Version:    1,
+		Generation: 2,
+		IssuedAt:   now.Unix(),
+		NotAfter:   now.Add(trust.DefaultSigningManifestTTL).Unix(),
+		Kids: []replayManifestKid{{
+			KID:       signer.SigningKID(),
+			PublicKey: signer.PublicKeyB64(),
+		}},
+	})
+
+	var hits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/signing/keys", func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_ = json.NewEncoder(w).Encode(response)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	t.Setenv("APP_TRUST_STATE", filepath.Join(t.TempDir(), "manifest.json"))
+
+	expiredVerifier, err := lease.NewVerifierWithKeysUntil(map[string]ed25519.PublicKey{
+		signer.SigningKID(): signer.PublicKey(),
+	}, now.Add(-time.Second).Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := signer.Issue(lease.Grant{
+		BuildID:      "build-1",
+		Subject:      lease.SubjectHash("card-1"),
+		DeviceID:     "device-1",
+		ServerID:     "server-a",
+		Session:      "session-1",
+		KeyVersion:   1,
+		EphemeralPub: bytes.Repeat([]byte{0x11}, lease.EphemeralPubLen),
+		Salt:         bytes.Repeat([]byte{0x22}, lease.SaltLen),
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	grant, err := verifyLeaseWithRefresh(context.Background(), ts.URL, rootPub, expiredVerifier, signed, lease.Expect{
+		BuildID:      "build-1",
+		SubjectHash:  lease.SubjectHash("card-1"),
+		ServerID:     "server-a",
+		DeviceID:     "device-1",
+		Session:      "session-1",
+		KeyVersion:   1,
+		EphemeralPub: bytes.Repeat([]byte{0x11}, lease.EphemeralPubLen),
+	})
+	if err != nil {
+		t.Fatalf("lease verification after manifest refresh: %v", err)
+	}
+	if grant.SigningKID != signer.SigningKID() {
+		t.Fatalf("verified signing kid = %q, want %q", grant.SigningKID, signer.SigningKID())
+	}
+	if got := hits.Load(); got != 1 {
+		t.Fatalf("manifest refresh requests = %d, want 1", got)
+	}
+}
+
+func TestLeaseVerificationRefreshStopsAtRetryLimit(t *testing.T) {
+	rootPub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := newReplaySigner(t, "signing-refreshed")
+	now := time.Now()
+	var hits atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("/signing/keys", func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		http.Error(w, "temporarily unavailable", http.StatusServiceUnavailable)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+
+	expiredVerifier, err := lease.NewVerifierWithKeysUntil(map[string]ed25519.PublicKey{
+		signer.SigningKID(): signer.PublicKey(),
+	}, now.Add(-time.Second).Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := signer.Issue(lease.Grant{
+		BuildID:      "build-1",
+		Subject:      lease.SubjectHash("card-1"),
+		DeviceID:     "device-1",
+		ServerID:     "server-a",
+		Session:      "session-1",
+		KeyVersion:   1,
+		EphemeralPub: bytes.Repeat([]byte{0x11}, lease.EphemeralPubLen),
+		Salt:         bytes.Repeat([]byte{0x22}, lease.SaltLen),
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	started := time.Now()
+	_, err = verifyLeaseWithRefresh(context.Background(), ts.URL, rootPub, expiredVerifier, signed, lease.Expect{
+		BuildID:      "build-1",
+		SubjectHash:  lease.SubjectHash("card-1"),
+		ServerID:     "server-a",
+		DeviceID:     "device-1",
+		Session:      "session-1",
+		KeyVersion:   1,
+		EphemeralPub: bytes.Repeat([]byte{0x11}, lease.EphemeralPubLen),
+	})
+	if err == nil {
+		t.Fatal("expired verifier with unavailable refresh endpoint must fail")
+	}
+	if got := hits.Load(); got != leaseManifestRefreshAttempts {
+		t.Fatalf("manifest refresh requests = %d, want retry limit %d", got, leaseManifestRefreshAttempts)
+	}
+	if elapsed := time.Since(started); elapsed < 2*leaseManifestRefreshBaseDelay {
+		t.Fatalf("refresh retries completed in %v, want exponential backoff", elapsed)
+	}
+}
+
 func newReplaySigner(t *testing.T, kid string) *lease.Signer {
 	t.Helper()
 	seed, err := lease.RandomSeed()

@@ -10,6 +10,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -29,6 +30,11 @@ import (
 	"github.com/AsisYu/go-app/pkg/trust"
 )
 
+const (
+	leaseManifestRefreshAttempts  = 3
+	leaseManifestRefreshBaseDelay = 20 * time.Millisecond
+)
+
 func main() {
 	base := flag.String("server", "http://127.0.0.1:8443", "server base url")
 	subject := flag.String("subject", "demo-card-key", "凭据（模拟卡密）")
@@ -44,11 +50,12 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	verifier, err := fetchLeaseVerifier(context.Background(), *base, rootPub)
+	ctx := context.Background()
+	verifier, err := fetchLeaseVerifier(ctx, *base, rootPub)
 	if err != nil {
 		log.Fatalf("[1] 租约信任建立失败: %v", err)
 	}
-	keyVersion, err := fetchActiveKeyVersion(context.Background(), *base)
+	keyVersion, err := fetchActiveKeyVersion(ctx, *base)
 	if err != nil {
 		log.Fatalf("[1] 加密密钥代获取失败: %v", err)
 	}
@@ -93,7 +100,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	grant, err := verifier.Verify(signed, lease.Expect{
+	grant, err := verifyLeaseWithRefresh(ctx, *base, rootPub, verifier, signed, lease.Expect{
 		DeviceID:     *device,
 		SubjectHash:  lease.SubjectHash(*subject),
 		ServerID:     *bind,
@@ -101,7 +108,7 @@ func main() {
 		Session:      sid,
 		KeyVersion:   keyVersion,
 		EphemeralPub: srvPubRaw,
-	}, time.Now())
+	})
 	if err != nil {
 		log.Fatalf("[4] 租约校验失败: %v", err)
 	}
@@ -232,6 +239,60 @@ func fetchLeaseVerifier(ctx context.Context, base string, pinnedRoot ed25519.Pub
 		return nil, err
 	}
 	return lease.NewVerifierWithKeysUntil(keys, out.Manifest.NotAfter)
+}
+
+// verifyLeaseWithRefresh retries only the stale signing-manifest failure. The
+// refreshed verifier is used immediately; a failed refresh is retried with
+// exponential backoff up to leaseManifestRefreshAttempts.
+func verifyLeaseWithRefresh(
+	ctx context.Context,
+	base string,
+	pinnedRoot ed25519.PublicKey,
+	verifier *lease.Verifier,
+	signed lease.Signed,
+	exp lease.Expect,
+) (lease.Grant, error) {
+	var lastErr error
+	for attempt := 0; attempt < leaseManifestRefreshAttempts; attempt++ {
+		if attempt > 0 {
+			delay := leaseManifestRefreshBaseDelay << (attempt - 1)
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return lease.Grant{}, ctx.Err()
+			case <-timer.C:
+			}
+		}
+
+		grant, err := verifier.Verify(signed, exp, time.Now())
+		if err == nil {
+			return grant, nil
+		}
+		if !errors.Is(err, lease.ErrSigningKeysStale) {
+			return grant, err
+		}
+
+		refreshed, err := fetchLeaseVerifier(ctx, base, pinnedRoot)
+		if err != nil {
+			lastErr = fmt.Errorf("refresh signing manifest: %w", err)
+			continue
+		}
+		verifier = refreshed
+		grant, err = verifier.Verify(signed, exp, time.Now())
+		if err == nil {
+			return grant, nil
+		}
+		if !errors.Is(err, lease.ErrSigningKeysStale) {
+			return grant, err
+		}
+		lastErr = err
+	}
+	return lease.Grant{}, fmt.Errorf(
+		"lease verification: signing manifest refresh exhausted after %d attempts: %w",
+		leaseManifestRefreshAttempts,
+		lastErr,
+	)
 }
 
 func manifestStatePath(root ed25519.PublicKey) (string, error) {

@@ -195,7 +195,7 @@ func (w *blockingResponseWriter) Write(p []byte) (int, error) {
 	return w.body.Write(p)
 }
 
-func TestSigningRevokeSerializesManifestResponses(t *testing.T) {
+func TestSigningManifestResponseWriteDoesNotBlockRevoke(t *testing.T) {
 	s := newTestServer(t)
 	w := newBlockingResponseWriter()
 	manifestDone := make(chan struct{})
@@ -219,11 +219,11 @@ func TestSigningRevokeSerializesManifestResponses(t *testing.T) {
 		}
 	}()
 
-	revokeReturnedBeforeManifest := false
+	revokeReturnedWhileManifestWriteBlocked := false
 	select {
 	case <-revokeDone:
-		revokeReturnedBeforeManifest = true
-	case <-time.After(200 * time.Millisecond):
+		revokeReturnedWhileManifestWriteBlocked = true
+	case <-time.After(time.Second):
 	}
 
 	close(w.release)
@@ -236,8 +236,11 @@ func TestSigningRevokeSerializesManifestResponses(t *testing.T) {
 	if err := json.Unmarshal(w.body.Bytes(), &current); err != nil {
 		t.Fatal(err)
 	}
-	if revokeReturnedBeforeManifest && manifestContainsKID(current.Manifest, signingKID) {
-		t.Fatalf("manifest completed after Revoke returned but still contains revoked kid %q", signingKID)
+	if !revokeReturnedWhileManifestWriteBlocked {
+		t.Fatal("revoke waited for a blocked signing-manifest response write")
+	}
+	if !manifestContainsKID(current.Manifest, signingKID) {
+		t.Fatalf("in-flight manifest snapshot lost kid %q before revocation", signingKID)
 	}
 
 	for i := 0; i < 32; i++ {

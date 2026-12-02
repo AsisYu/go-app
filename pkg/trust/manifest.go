@@ -18,10 +18,13 @@ const (
 	// SigningManifestVersion is the canonical wire format for signed signing-key
 	// manifests returned by /signing/keys.
 	SigningManifestVersion = 1
+	// MaxSigningManifestTTL is the hard validity-window limit enforced by both
+	// manifest issuance and verification.
+	MaxSigningManifestTTL = 5 * time.Minute
 	// DefaultSigningManifestTTL bounds how long a previously unseen manifest can
 	// authorize signing keys. A client that has accepted a newer generation
 	// rejects older manifests even before this deadline.
-	DefaultSigningManifestTTL = 5 * time.Minute
+	DefaultSigningManifestTTL = MaxSigningManifestTTL
 	// MaxSigningManifestKids limits malformed manifest amplification.
 	MaxSigningManifestKids = 1024
 
@@ -99,6 +102,9 @@ func VerifySigningManifest(rootPub ed25519.PublicKey, m SigningManifest, now tim
 	}
 	if m.IssuedAt <= 0 || m.NotAfter <= m.IssuedAt {
 		return nil, fmt.Errorf("%w: invalid validity window", ErrManifestInvalid)
+	}
+	if m.NotAfter-m.IssuedAt > int64(MaxSigningManifestTTL/time.Second) {
+		return nil, fmt.Errorf("%w: validity window exceeds %s", ErrManifestInvalid, MaxSigningManifestTTL)
 	}
 	if len(m.Kids) > MaxSigningManifestKids {
 		return nil, fmt.Errorf("%w: too many kids", ErrManifestInvalid)
@@ -246,6 +252,9 @@ func (s *ManifestState) save(generation uint64) error {
 	}
 	if err := os.Rename(tmpPath, s.path); err != nil {
 		return fmt.Errorf("%w: commit: %v", ErrManifestState, err)
+	}
+	if err := syncManifestStateDir(dir); err != nil {
+		return fmt.Errorf("%w: sync parent directory: %v", ErrManifestState, err)
 	}
 	return nil
 }

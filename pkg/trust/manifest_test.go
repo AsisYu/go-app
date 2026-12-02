@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -66,6 +67,25 @@ func TestSigningManifestRequiresRootSignatureFreshnessAndKid(t *testing.T) {
 	}
 }
 
+func TestVerifySigningManifestRejectsTTLAboveFiveMinutes(t *testing.T) {
+	rootPub, rootPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1_800_000_000, 0)
+	m := SigningManifest{
+		Version:    SigningManifestVersion,
+		Generation: 8,
+		IssuedAt:   now.Unix(),
+		NotAfter:   now.Add(DefaultSigningManifestTTL + time.Second).Unix(),
+	}
+	m.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(rootPriv, SigningManifestMessage(m)))
+
+	if _, err := VerifySigningManifest(rootPub, m, now); !errors.Is(err, ErrManifestInvalid) {
+		t.Fatalf("manifest TTL above five minutes: got %v, want ErrManifestInvalid", err)
+	}
+}
+
 func TestManifestStatePersistsGenerationAndRejectsRollback(t *testing.T) {
 	rootPub, rootPriv, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -109,6 +129,39 @@ func TestManifestStatePersistsGenerationAndRejectsRollback(t *testing.T) {
 	}
 	if _, err := restarted.Accept(rootPub, manifest(3), now); err != nil {
 		t.Fatalf("generation 3: %v", err)
+	}
+}
+
+func TestManifestStateReportsParentDirectorySyncFailure(t *testing.T) {
+	rootPub, rootPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1_800_000_000, 0)
+	m := SigningManifest{
+		Version:    SigningManifestVersion,
+		Generation: 1,
+		IssuedAt:   now.Unix(),
+		NotAfter:   now.Add(DefaultSigningManifestTTL).Unix(),
+	}
+	m.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(rootPriv, SigningManifestMessage(m)))
+
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if f, err := os.Open(dir); err == nil {
+		_ = f.Close()
+		t.Skip("platform permits opening an unreadable directory; directory fsync failure cannot be induced")
+	}
+
+	_, err = NewManifestState(filepath.Join(dir, "manifest-state.json")).Accept(rootPub, m, now)
+	if !errors.Is(err, ErrManifestState) {
+		t.Fatalf("parent-directory sync failure: got %v, want ErrManifestState", err)
+	}
+	if !strings.Contains(err.Error(), "sync parent directory") {
+		t.Fatalf("parent-directory sync failure = %v, want sync context", err)
 	}
 }
 

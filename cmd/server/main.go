@@ -200,6 +200,15 @@ func (s *server) handleKeys(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleSigningKeys(w http.ResponseWriter, r *http.Request) {
 	// 返回一份由离线 root 整体签名的 manifest。generation 单调递增，并带
 	// 签发/过期时间；客户端持久化最大 generation，拒绝回退和重放。
+	manifest, err := s.signingManifestSnapshot()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"manifest": manifest})
+}
+
+func (s *server) signingManifestSnapshot() (trust.SigningManifest, error) {
 	s.signingManifestMu.Lock()
 	defer s.signingManifestMu.Unlock()
 
@@ -234,11 +243,10 @@ func (s *server) handleSigningKeys(w http.ResponseWriter, r *http.Request) {
 	}
 	sig, err := trustsigning.SignManifest(s.rootPriv, manifest)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
-		return
+		return trust.SigningManifest{}, err
 	}
 	manifest.Signature = base64.RawURLEncoding.EncodeToString(sig)
-	writeJSON(w, http.StatusOK, map[string]any{"manifest": manifest})
+	return manifest, nil
 }
 
 func (s *server) handleTrustRoot(w http.ResponseWriter, r *http.Request) {
@@ -285,8 +293,8 @@ func (s *server) handleSigningRotate(w http.ResponseWriter, r *http.Request) {
 	}
 	newKID := fmt.Sprintf("%s-%d", signingKID, time.Now().UnixNano())
 	s.signingManifestMu.Lock()
-	defer s.signingManifestMu.Unlock()
 	e, err := s.signing.Rotate(newKID)
+	s.signingManifestMu.Unlock()
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -314,8 +322,9 @@ func (s *server) handleSigningRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.signingManifestMu.Lock()
-	defer s.signingManifestMu.Unlock()
-	if err := s.signing.Revoke(req.KID); err != nil {
+	err := s.signing.Revoke(req.KID)
+	s.signingManifestMu.Unlock()
+	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
