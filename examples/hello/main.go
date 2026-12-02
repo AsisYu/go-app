@@ -1,4 +1,7 @@
-// Command hello 演示 A+B 保护的完整运行时流程。
+// Command hello 演示旧版 A+B 载荷的打包与解密。
+//
+// A/B 是数据保护/混淆层，不是认证边界，也不能直接执行。真实加载器必须
+// 通过 envelope/v2 验签并使用 pkg/runtime 执行。
 //
 // 运行前先用 packer 生成 payload_gen.go：
 //
@@ -27,13 +30,21 @@ func main() {
 	if masterB64 == "" {
 		log.Fatal("请设置 NVPROTECT_MASTER（packer 生成时打印的那个）")
 	}
-	master := mustDecodeKey(masterB64)
+	if err := run(masterB64, Payload(), ProtectionLevel); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(masterB64 string, p protect.Payload, level int) error {
+	master, err := decodeMasterKey(masterB64)
+	if err != nil {
+		return err
+	}
 
 	src := &transport.StaticSource{Key: master}
 
 	// 按 ProtectionLevel 选择 VM
 	var vm protect.VM
-	level := ProtectionLevel
 	switch level {
 	case 0:
 		vm = nil
@@ -59,26 +70,20 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	p := Payload()
 	plain, err := loader.Load(ctx, p)
 	if err != nil {
-		log.Fatalf("[fail] A 维度解密失败: %v", err)
+		return fmt.Errorf("[fail] A 维度解密失败: %w", err)
 	}
 	defer wipeMemory(plain)
-
 	fmt.Printf("[A ok] 解密 %d 字节，keyRef=%q\n", len(plain), p.KeyRef)
-	fmt.Printf("[A ok] 内容前 60 字节: %q\n", truncate(plain, 60))
-
 	if level > 0 {
-		env := &demoEnv{}
-		if err := loader.Run(ctx, plain, env); err != nil {
-			log.Fatalf("[fail] B 维度执行失败: %v", err)
-		}
-		fmt.Printf("[B ok] VM 执行完成，调用 %d 次，输出 %d 段\n",
-			len(env.calls), len(env.writes))
+		fmt.Println("[B blocked] A/B 只是混淆层；执行必须经过 envelope/v2 与 pkg/runtime")
+	} else {
+		fmt.Printf("[A ok] 内容前 60 字节: %q\n", truncate(plain, 60))
 	}
 
 	fmt.Println("[done] 全部保护环节通过")
+	return nil
 }
 
 type demoEnv struct {
@@ -111,15 +116,22 @@ func wipeMemory(b []byte) {
 
 // mustDecodeKey 解析 base64url / base64 / hex 形式的 32 字节主密钥。
 func mustDecodeKey(s string) []byte {
+	b, err := decodeMasterKey(s)
+	if err != nil {
+		log.Fatal(err)
+	}
+	return b
+}
+
+func decodeMasterKey(s string) ([]byte, error) {
 	if b, err := base64.RawURLEncoding.DecodeString(s); err == nil && len(b) == 32 {
-		return b
+		return b, nil
 	}
 	if b, err := base64.StdEncoding.DecodeString(s); err == nil && len(b) == 32 {
-		return b
+		return b, nil
 	}
 	if b, err := hex.DecodeString(s); err == nil && len(b) == 32 {
-		return b
+		return b, nil
 	}
-	log.Fatalf("主密钥格式不正确（需 32 字节 base64url/base64/hex）")
-	return nil
+	return nil, fmt.Errorf("主密钥格式不正确（需 32 字节 base64url/base64/hex）")
 }

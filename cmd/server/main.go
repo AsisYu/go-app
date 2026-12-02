@@ -65,6 +65,13 @@ type server struct {
 	// programNonces 保证 envelope/v2 程序载荷的 nonce 跨请求唯一。
 	programNonces *memNonceStore
 
+	// programSealer caches the sealer for the current session so repeated
+	// program requests do not rebuild signing state. It is invalidated only
+	// when the active signing kid or session key changes.
+	programSealer           *envelopev2.Sealer
+	programSealerSessionID  string
+	programSealerSigningKID string
+
 	// bindings 模拟服务端业务状态：凭据哈希 -> 已绑定的服务器。
 	// 真实系统里这是数据库查询，这里用内存表 + 预置数据演示。
 	bindings map[string]string
@@ -75,7 +82,9 @@ type sessionState struct {
 	Pair       *session.Pair
 	SessionKey []byte // 会话密钥：用于加密向该客户端下发的数据
 	Caps       map[string]bool
+	DeviceID   string
 	BuildID    string
+	KeyVersion uint64
 	ExpiresAt  time.Time
 }
 
@@ -112,37 +121,46 @@ func main() {
 		log.Printf("ADMIN_TOKEN 未设置，已生成临时管理 token: %s", adminToken)
 	}
 
-	seed, err := lease.RandomSeed()
+	s, err := newDemoServer(adminToken)
 	if err != nil {
 		log.Fatal(err)
 	}
+	log.Printf("listening on %s", *addr)
+	log.Fatal(http.ListenAndServe(*addr, newMux(s)))
+}
+
+func newDemoServer(adminToken string) (*server, error) {
+	seed, err := lease.RandomSeed()
+	if err != nil {
+		return nil, err
+	}
 	signer, err := lease.NewSigner(seed)
 	if err != nil {
-		log.Fatal(err)
+		return nil, err
 	}
 
 	ks := keystore.NewEncryptionStore()
 	now := time.Now()
 	if _, err := ks.Generate(encryptionKID, 1, now, 0); err != nil {
-		log.Fatal(err)
+		return nil, err
 	}
 
 	signingStore := keystore.NewSigningStore()
 	if _, err := signingStore.Generate(signingKID); err != nil {
-		log.Fatal(err)
+		return nil, err
 	}
 
 	// demo 离线信任根：客户端必须预置该公钥（带外 pin），/trust/root 只是
 	// 诊断回显，不参与信任建立。
 	rootPub, rootPriv, err := ed25519.GenerateKey(nil)
 	if err != nil {
-		log.Fatal(err)
+		return nil, err
 	}
 	log.Printf("PINNED_TRUST_ROOT=%s", base64.RawURLEncoding.EncodeToString(rootPub))
 
 	active, err := ks.Active(encryptionKID, now)
 	if err != nil {
-		log.Fatal(err)
+		return nil, err
 	}
 
 	programNonces := newMemNonceStore()
@@ -162,11 +180,16 @@ func main() {
 			lease.SubjectHash("demo-card-key"): "server-a",
 		},
 	}
-
-	log.Printf("listening on %s", *addr)
-
-	mux := newMux(s)
-	log.Fatal(http.ListenAndServe(*addr, mux))
+	s.programSealer, err = s.newProgramSealer(active.Key[:])
+	if err != nil {
+		return nil, err
+	}
+	signingEntry, err := s.signing.Active()
+	if err != nil {
+		return nil, err
+	}
+	s.programSealerSigningKID = signingEntry.KID
+	return s, nil
 }
 
 func newMux(s *server) *http.ServeMux {
@@ -299,6 +322,25 @@ func (s *server) handleSigningRotate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
+	s.mu.Lock()
+	s.programSealer = nil
+	s.programSealerSessionID = ""
+	s.programSealerSigningKID = ""
+	active := s.activeKey
+	s.mu.Unlock()
+	if active == nil {
+		writeJSON(w, 503, map[string]string{"error": "no active encryption key"})
+		return
+	}
+	sealer, err := s.newProgramSealer(active.Key[:])
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	s.mu.Lock()
+	s.programSealer = sealer
+	s.programSealerSigningKID = e.KID
+	s.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"signing_kid": e.KID})
 }
 
@@ -322,11 +364,19 @@ func (s *server) handleSigningRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.signingManifestMu.Lock()
+	activeBefore, activeErr := s.signing.Active()
 	err := s.signing.Revoke(req.KID)
 	s.signingManifestMu.Unlock()
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
+	}
+	if activeErr == nil && req.KID == activeBefore.KID {
+		s.mu.Lock()
+		s.programSealer = nil
+		s.programSealerSessionID = ""
+		s.programSealerSigningKID = ""
+		s.mu.Unlock()
 	}
 	writeJSON(w, 200, map[string]any{"revoked": req.KID})
 }
@@ -442,7 +492,9 @@ func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
 		SID:        sid,
 		SessionKey: keys.Enc,
 		Caps:       caps,
+		DeviceID:   req.DeviceID,
 		BuildID:    req.BuildID,
+		KeyVersion: active.Epoch,
 		ExpiresAt:  now.Add(900 * time.Second),
 	}
 	if err := s.commitIssue(req.Subject, boundServer, sid, state); err != nil {
@@ -577,7 +629,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 // ────────────────────────────────────────────────────────────────
 // /program：下发加密并签名的原程序
-//   /program/key：下发对应的解密密钥
+//   /program/key：显式禁用，避免任何明文密钥交付
 // ────────────────────────────────────────────────────────────────
 
 // programSource 是下发的「业务逻辑」。真实场景是从库里按用户/版本挑一份。
@@ -615,6 +667,7 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		SessionID  string   `json:"session_id"`
 		DeviceID   string   `json:"device_id"`
 		BuildID    string   `json:"build_id"`
 		Nonce      string   `json:"nonce"`
@@ -625,7 +678,7 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "bad request"})
 		return
 	}
-	if req.DeviceID == "" || req.Nonce == "" {
+	if req.SessionID == "" || req.DeviceID == "" || req.Nonce == "" {
 		writeJSON(w, 400, map[string]string{"error": "missing fields"})
 		return
 	}
@@ -637,40 +690,63 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.mu.RLock()
-	active := s.activeKey
+	session := s.sessions[req.SessionID]
 	nonces := s.programNonces
 	s.mu.RUnlock()
-	if active == nil || nonces == nil {
-		writeJSON(w, 503, map[string]string{"error": "no active program key"})
+	if session == nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unknown session"})
+		return
+	}
+	if time.Now().After(session.ExpiresAt) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "session expired"})
+		return
+	}
+	if session.DeviceID != req.DeviceID || session.BuildID != req.BuildID {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "session binding mismatch"})
+		return
+	}
+	if len(session.SessionKey) != envelopev2.KeyLen || nonces == nil {
+		writeJSON(w, 503, map[string]string{"error": "session key unavailable"})
 		return
 	}
 
-	// envelope/v2 程序载荷用 SigningStore 的 active 签名密钥签发，使签名密钥
-	// 轮换/吊销对下发的信封真实生效；加密密钥用 activeKey 对应的 epoch。
+	// envelope/v2 程序载荷用 SigningStore 的 active 签名密钥签发，使用 /issue
+	// 协商出的每会话密钥加密。响应中不再交付任何长期或可还原的密钥本体。
 	signingEntry, err := s.signing.Active()
 	if err != nil {
 		writeJSON(w, 503, map[string]string{"error": "no active signing key"})
 		return
 	}
-	sealer, err := envelopev2.NewSealer(ed25519.PrivateKey(signingEntry.Key), active.Key[:])
+	s.mu.Lock()
+	sealer := s.programSealer
+	if sealer == nil ||
+		s.programSealerSessionID != req.SessionID ||
+		s.programSealerSigningKID != signingEntry.KID {
+		sealer, err = envelopev2.NewSealer(ed25519.PrivateKey(signingEntry.Key), session.SessionKey)
+		if err == nil {
+			sealer = sealer.WithNonceStore(nonces)
+			s.programSealer = sealer
+			s.programSealerSessionID = req.SessionID
+			s.programSealerSigningKID = signingEntry.KID
+		}
+	}
+	s.mu.Unlock()
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	sealer = sealer.WithNonceStore(nonces)
 
 	now := time.Now()
-	sid := lease.SubjectHash(req.DeviceID + req.Nonce)
 	capsDigest := sha256.Sum256([]byte(strings.Join(req.Caps, "\x00")))
 	ctx := envelopev2.Context{
 		SigningKID:   []byte(signingEntry.KID),
-		KeyKID:       programKeyID(active.Epoch),
-		KeyEpoch:     active.Epoch,
+		KeyKID:       programKeyID(session.KeyVersion),
+		KeyEpoch:     session.KeyVersion,
 		BuildID:      req.BuildID,
 		ServerID:     "server-a",
 		ComponentID:  "program",
 		ArtifactID:   req.ScriptName,
-		SessionID:    sid,
+		SessionID:    req.SessionID,
 		DeviceIDHash: []byte(lease.SubjectHash(req.DeviceID)),
 		IssuedAt:     uint64(now.Unix()),
 		NotAfter:     uint64(now.Add(10 * time.Minute).Unix()),
@@ -688,7 +764,7 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 	}
 
 	log.Printf("下发程序 %s: 明文 %d 字节 -> envelope %d 字节, key_kid=%s",
-		sid[:12], len(programSource), len(blob), string(ctx.KeyKID))
+		req.SessionID[:12], len(programSource), len(blob), string(ctx.KeyKID))
 
 	writeJSON(w, 200, map[string]any{
 		"envelope": base64.RawURLEncoding.EncodeToString(blob),
@@ -696,7 +772,7 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleProgramKey(w http.ResponseWriter, r *http.Request) {
-	// 该端点会返回 AES 解密密钥本体，必须鉴权：未授权一律 401。
+	// 密钥本体不能通过该端点交付；保留端点是为了让旧客户端得到明确失败。
 	if !s.requireAdmin(w, r) {
 		return
 	}
@@ -704,39 +780,28 @@ func (s *server) handleProgramKey(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 		return
 	}
-	var req struct {
-		KeyKID   string `json:"key_kid"`
-		KeyEpoch uint64 `json:"key_epoch"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
-		writeJSON(w, 400, map[string]string{"error": "bad request"})
-		return
-	}
-	if req.KeyKID == "" {
-		writeJSON(w, 400, map[string]string{"error": "missing key_kid"})
-		return
-	}
-
-	s.mu.RLock()
-	active := s.activeKey
-	s.mu.RUnlock()
-	if active == nil {
-		writeJSON(w, 503, map[string]string{"error": "no active key"})
-		return
-	}
-	if req.KeyKID != string(programKeyID(active.Epoch)) || req.KeyEpoch != active.Epoch {
-		writeJSON(w, 404, map[string]string{"error": "unknown key"})
-		return
-	}
-
-	writeJSON(w, 200, map[string]any{
-		"key":   base64.RawURLEncoding.EncodeToString(active.Key[:]),
-		"state": "active",
+	writeJSON(w, http.StatusGone, map[string]string{
+		"error": "plaintext key delivery disabled; decrypt with the key derived from the verified session lease",
 	})
 }
 
 func programKeyID(epoch uint64) []byte {
 	return []byte(fmt.Sprintf("program-v%d", epoch))
+}
+
+func (s *server) newProgramSealer(encKey []byte) (*envelopev2.Sealer, error) {
+	signingEntry, err := s.signing.Active()
+	if err != nil {
+		return nil, fmt.Errorf("program signing key is not configured: %w", err)
+	}
+	if s.programNonces == nil {
+		return nil, fmt.Errorf("program nonce store is not configured")
+	}
+	sealer, err := envelopev2.NewSealer(ed25519.PrivateKey(signingEntry.Key), encKey)
+	if err != nil {
+		return nil, err
+	}
+	return sealer.WithNonceStore(s.programNonces), nil
 }
 
 // memNonceStore 是 envelope/v2 的进程内 nonce 唯一性实现。生产环境应换

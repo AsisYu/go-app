@@ -25,8 +25,10 @@ import (
 	"time"
 
 	envelopev2 "github.com/AsisYu/go-app/pkg/envelope/v2"
+	"github.com/AsisYu/go-app/pkg/lease"
 	apprt "github.com/AsisYu/go-app/pkg/runtime"
 	runtimejs "github.com/AsisYu/go-app/pkg/runtime/js"
+	"github.com/AsisYu/go-app/pkg/session"
 )
 
 var (
@@ -35,18 +37,24 @@ var (
 )
 
 func main() {
-	server := flag.String("server", "http://127.0.0.1:8443", "服务端地址")
-	card := flag.String("card", "", "卡密")
-	device := flag.String("device", "", "设备 ID（留空则用机器指纹）")
-	script := flag.String("script", "chat.js", "要执行的脚本")
-	verbose := flag.Bool("v", false, "详细日志")
-	showVer := flag.Bool("version", false, "显示版本")
-	maxmem := flag.Int("maxmem", 0, "限制进程地址空间上限（MiB，0=不限制；仅 Linux 生效）")
-	flag.Parse()
+	os.Exit(runMain(os.Args[1:]))
+}
 
+func runMain(args []string) int {
+	flags := flag.NewFlagSet("app-client", flag.ContinueOnError)
+	server := flags.String("server", "http://127.0.0.1:8443", "服务端地址")
+	card := flags.String("card", "", "卡密")
+	device := flags.String("device", "", "设备 ID（留空则用机器指纹）")
+	script := flags.String("script", "chat.js", "要执行的脚本")
+	verbose := flags.Bool("v", false, "详细日志")
+	showVer := flags.Bool("version", false, "显示版本")
+	maxmem := flags.Int("maxmem", 0, "限制进程地址空间上限（MiB，0=不限制；仅 Linux 生效）")
+	if err := flags.Parse(args); err != nil {
+		return 2
+	}
 	if *showVer {
 		fmt.Printf("app-client %s (build %s, %s/%s)\n", version, buildID, goruntime.GOOS, goruntime.GOARCH)
-		return
+		return 0
 	}
 
 	// -maxmem 用 RLIMIT_AS 给进程设一个粗粒度地址空间上限，作为 goja 无硬堆上限
@@ -62,78 +70,111 @@ func main() {
 		*card = os.Getenv("APP_CARD")
 	}
 	if *card == "" {
-		fmt.Println("用法: app-client -card <卡密> [-server <地址>]")
-		fmt.Println("  或设置环境变量 APP_CARD")
-		os.Exit(2)
+		fmt.Fprintln(os.Stderr, "用法: app-client -card <卡密> [-server <地址>]")
+		fmt.Fprintln(os.Stderr, "  或设置环境变量 APP_CARD")
+		return 2
 	}
 	if *device == "" {
 		*device = machineID()
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if err := runClient(ctx, clientOptions{
+		server:  *server,
+		card:    *card,
+		device:  *device,
+		script:  *script,
+		verbose: *verbose,
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
+		return 1
+	}
+	return 0
+}
+
+type clientOptions struct {
+	server  string
+	card    string
+	device  string
+	script  string
+	verbose bool
+}
+
+func runClient(ctx context.Context, opts clientOptions) error {
 	fmt.Println("╔══════════════════════════════════════════════╗")
 	fmt.Println("║  应用加载器                                   ║")
 	fmt.Println("╚══════════════════════════════════════════════╝")
 	fmt.Printf("  版本:   %s (%s)\n", version, buildID)
 	fmt.Printf("  平台:   %s/%s\n", goruntime.GOOS, goruntime.GOARCH)
-	fmt.Printf("  服务端: %s\n", *server)
-	fmt.Printf("  设备:   %s\n", shorten(*device, 16))
-	fmt.Printf("  卡密:   %s\n\n", redact(*card))
-
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
+	fmt.Printf("  服务端: %s\n", opts.server)
+	fmt.Printf("  设备:   %s\n", shorten(opts.device, 16))
+	fmt.Printf("  卡密:   %s\n\n", redact(opts.card))
 
 	// 1. 加载预置的签名信任根。启动时绝不再从网络取信任根：APP_TRUST_ROOT
 	//    必须由带外渠道（配置/本地信任文件）预置，缺失或非法即拒绝启动。
 	pub, err := loadTrustRoot(os.Getenv("APP_TRUST_ROOT"))
 	if err != nil {
-		fatalf("信任根不可用: %v", err)
+		return fmt.Errorf("信任根不可用: %w", err)
 	}
 	fmt.Printf("[1/5] 信任根已预置: %s...\n", base64.RawURLEncoding.EncodeToString(pub)[:16])
 
 	// /pubkey 仅作诊断：若服务端返回的公钥与预置信任根不一致，立即拒绝。
-	if err := checkServerPubKey(ctx, *server, pub); err != nil {
-		fatalf("服务端公钥与预置信任根不一致: %v", err)
+	if err := checkServerPubKey(ctx, opts.server, pub); err != nil {
+		return fmt.Errorf("服务端公钥与预置信任根不一致: %w", err)
 	}
 
-	// 2. 卡密换租约（租约签名同样用预置信任根验签）
-	lease, err := verifyCard(ctx, *server, *card, *device, pub)
+	// 2. 卡密换取带会话公钥的签名租约；解密密钥由双方 ECDH 派生。
+	clientPair, err := session.NewEphemeralPair()
 	if err != nil {
-		fatalf("卡密验证失败: %v", err)
+		return fmt.Errorf("生成临时会话密钥失败: %w", err)
 	}
-	fmt.Printf("[2/5] 卡密验证通过，会话: %s\n", shorten(lease.SessionID, 12))
+	sessionLease, err := verifyCard(ctx, opts.server, opts.card, opts.device, pub, clientPair)
+	if err != nil {
+		return fmt.Errorf("卡密验证失败: %w", err)
+	}
+	fmt.Printf("[2/5] 卡密验证通过，会话: %s\n", shorten(sessionLease.SessionID, 12))
 
 	// 3. 请求 envelope/v2 程序
 	progress := "正在下发业务逻辑"
-	if *verbose {
-		progress += " (" + *script + ")"
+	if opts.verbose {
+		progress += " (" + opts.script + ")"
 	}
 	fmt.Printf("[3/5] %s...\n", progress)
 
-	blob, err := fetchProgram(ctx, *server, *device, buildID, nonce(), []string{"general", "chat"}, *script)
+	blob, err := fetchProgram(ctx, opts.server, sessionLease.SessionID, opts.device, buildID, nonce(), []string{"general", "chat"}, opts.script)
 	if err != nil {
-		fatalf("获取程序失败: %v", err)
+		return fmt.Errorf("获取程序失败: %w", err)
 	}
 
 	// 4. envelope/v2 验签 + 解密；只有 VerifiedPayload 能进入执行路径。
 	//    解密密钥来自已验签的租约，绝不再走无鉴权的 /program/key。
 	verifier := envelopev2.NewVerifier(envelopev2.TrustBundle{
-		VerifyKeys: map[string]ed25519.PublicKey{string(pub): pub},
-		Resolver:   &leaseKeyResolver{key: lease.decryptKey},
-		Replay:     newMemReplay(),
+		VerifyKeys: map[string]ed25519.PublicKey{"app-signing": pub},
+		SigningScopes: map[string]envelopev2.SigningScope{
+			"app-signing": {
+				ComponentIDs: []string{"app"},
+				ArtifactIDs:  []string{"chat.js"},
+				EngineIDs:    []string{"goja/es"},
+				PayloadKinds: []string{"script"},
+			},
+		},
+		Resolver: &leaseKeyResolver{key: sessionLease.decryptKey},
+		Replay:   newMemReplay(),
 	})
 	vp, err := verifier.VerifyAndOpen(ctx, blob)
 	if err != nil {
-		fatalf("envelope/v2 校验失败: %v", err)
+		return fmt.Errorf("envelope/v2 校验失败: %w", err)
 	}
 
-	host := newHost(newReporter(*server, *device))
+	host := newHost(newReporter(opts.server, opts.device))
 	engine := runtimejs.New()
 	engine.Timeout = 30 * time.Second
 
 	loader := apprt.New(apprt.Config{Engine: engine, Host: host})
 	start := time.Now()
 	if err := loader.Execute(ctx, vp); err != nil {
-		fatalf("启动失败: %v", err)
+		return fmt.Errorf("启动失败: %w", err)
 	}
 	elapsed := time.Since(start)
 
@@ -149,17 +190,16 @@ func main() {
 	fmt.Printf("  调用:   %d 次宿主函数\n", host.calls)
 	fmt.Printf("  上报:   %d 条\n", host.reports)
 	fmt.Println("\n完成。")
+	return nil
 }
 
 // ────────────────────────────────────────────────────────
 // HTTP 交互
 // ────────────────────────────────────────────────────────
 
-type leaseResp struct {
-	Payload    string
-	Signature  string
+type sessionResp struct {
 	SessionID  string
-	decryptKey []byte // 从已验签租约中取出的 32 字节解密密钥
+	decryptKey []byte
 }
 
 func fetchPubKey(ctx context.Context, base string) (string, error) {
@@ -168,6 +208,9 @@ func fetchPubKey(ctx context.Context, base string) (string, error) {
 	}
 	if err := getJSON(ctx, base+"/pubkey", &out); err != nil {
 		return "", err
+	}
+	if out.PublicKey == "" {
+		return "", fmt.Errorf("empty public key")
 	}
 	return out.PublicKey, nil
 }
@@ -207,73 +250,81 @@ func checkServerPubKey(ctx context.Context, base string, pinned ed25519.PublicKe
 	return nil
 }
 
-func verifyCard(ctx context.Context, base, card, device string, pub ed25519.PublicKey) (*leaseResp, error) {
+func verifyCard(
+	ctx context.Context,
+	base, card, device string,
+	pub ed25519.PublicKey,
+	clientPair *session.Pair,
+) (*sessionResp, error) {
+	clientPub := base64.RawURLEncoding.EncodeToString(clientPair.Public[:])
 	body := map[string]any{
 		"card_key":    card,
 		"device_id":   device,
 		"nonce":       nonce(),
 		"build_id":    buildID,
 		"bind_server": "demo-server",
+		"client_pub":  clientPub,
 	}
 	var out struct {
-		Payload   string `json:"payload"`
-		Signature string `json:"signature"`
-		SessionID string `json:"session_id"`
-		Code      string `json:"code"`
-		Message   string `json:"message"`
+		Lease     lease.Signed `json:"lease"`
+		ServerPub string       `json:"server_pub"`
+		SessionID string       `json:"session_id"`
+		Code      string       `json:"code"`
+		Message   string       `json:"message"`
 	}
 	if err := postJSON(ctx, base+"/api/v4/verify", body, &out); err != nil {
 		return nil, err
 	}
-	if out.Payload == "" {
+	if out.Lease.Payload == "" || out.ServerPub == "" || out.SessionID == "" {
 		return nil, fmt.Errorf("%s: %s", out.Code, out.Message)
 	}
 
-	// 租约签名必须与预置信任根一致，防止 MITM 用自签租约替换。
-	payload, err := base64.RawURLEncoding.DecodeString(out.Payload)
+	serverPub, err := base64.RawURLEncoding.DecodeString(out.ServerPub)
 	if err != nil {
-		return nil, fmt.Errorf("租约 payload 编码错误")
+		return nil, fmt.Errorf("服务端临时公钥编码错误")
 	}
-	sig, err := base64.RawURLEncoding.DecodeString(out.Signature)
-	if err != nil {
-		return nil, fmt.Errorf("租约签名编码错误")
-	}
-	if !ed25519.Verify(pub, payload, sig) {
-		return nil, fmt.Errorf("租约签名无效（信任根不匹配）")
-	}
-	key, err := decryptKeyFromLeasePayload(payload)
+	sid := lease.SubjectHash(device + clientPub)
+	verifier, err := lease.NewVerifier(pub)
 	if err != nil {
 		return nil, err
 	}
-	return &leaseResp{Payload: out.Payload, Signature: out.Signature, SessionID: out.SessionID, decryptKey: key}, nil
+	grant, err := verifier.Verify(out.Lease, lease.Expect{
+		BuildID:      buildID,
+		SubjectHash:  lease.SubjectHash(card),
+		ServerID:     "demo-server",
+		DeviceID:     device,
+		Session:      sid,
+		KeyVersion:   1,
+		EphemeralPub: serverPub,
+	}, time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("租约校验失败: %w", err)
+	}
+	if out.SessionID != sid || grant.Session != sid {
+		return nil, fmt.Errorf("会话标识不一致")
+	}
+	shared, err := clientPair.DeriveShared(grant.EphemeralPub)
+	if err != nil {
+		return nil, err
+	}
+	transcript, err := session.DeriveTranscriptKeys(shared, grant.Salt, session.Info{
+		BuildID:     buildID,
+		ServerID:    "demo-server",
+		ComponentID: "app",
+		SessionID:   sid,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &sessionResp{SessionID: sid, decryptKey: transcript.Enc}, nil
 }
 
-// decryptKeyFromLeasePayload 从已验签的租约 payload 中取出 32 字节解密密钥。
-// 该密钥只能来自签名校验通过后的租约，绝不再走无鉴权的 /program/key。
-func decryptKeyFromLeasePayload(payload []byte) ([]byte, error) {
-	var grant struct {
-		Services []struct {
-			DecryptKey string `json:"decrypt_key"`
-		} `json:"services"`
-	}
-	if err := json.Unmarshal(payload, &grant); err != nil {
-		return nil, fmt.Errorf("租约 payload 解析失败")
-	}
-	if len(grant.Services) == 0 || grant.Services[0].DecryptKey == "" {
-		return nil, fmt.Errorf("租约未包含解密密钥")
-	}
-	key, err := base64.RawURLEncoding.DecodeString(grant.Services[0].DecryptKey)
-	if err != nil || len(key) != 32 {
-		return nil, fmt.Errorf("租约解密密钥格式错误")
-	}
-	return key, nil
-}
-
-func fetchProgram(ctx context.Context, base, device, build, nonce string, caps []string, script string) ([]byte, error) {
+func fetchProgram(ctx context.Context, base, sessionID, device, build, nonce string, caps []string, script string) ([]byte, error) {
 	var out struct {
 		Envelope string `json:"envelope"`
 	}
 	body := map[string]any{
+		"session_id":  sessionID,
 		"device_id":   device,
 		"build_id":    build,
 		"nonce":       nonce,
@@ -488,11 +539,6 @@ func pad(s string, n int) string {
 		s += " "
 	}
 	return s
-}
-
-func fatalf(format string, args ...any) {
-	fmt.Printf("\n[错误] "+format+"\n", args...)
-	os.Exit(1)
 }
 
 func sanitize(s string, max int) string {

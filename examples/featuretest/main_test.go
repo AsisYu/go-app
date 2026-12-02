@@ -77,8 +77,16 @@ func verify(t *testing.T, env testEnvelope, key []byte, replay *memReplay) (enve
 	resolver := &staticResolver{key: key}
 	verifier := envelopev2.NewVerifier(envelopev2.TrustBundle{
 		VerifyKeys: map[string]ed25519.PublicKey{string(env.pub): env.pub},
-		Resolver:   resolver,
-		Replay:     replay,
+		SigningScopes: map[string]envelopev2.SigningScope{
+			string(env.pub): {
+				ComponentIDs: []string{"featuretest"},
+				ArtifactIDs:  []string{"script.js"},
+				EngineIDs:    []string{"goja/es"},
+				PayloadKinds: []string{"script"},
+			},
+		},
+		Resolver: resolver,
+		Replay:   replay,
 	})
 	return verifier.VerifyAndOpen(context.Background(), env.blob)
 }

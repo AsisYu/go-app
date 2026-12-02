@@ -64,11 +64,8 @@ func acntVerifierWithState(t *testing.T, pub ed25519.PublicKey, ek [KeyLen]byte,
 		keys:  map[string][]byte{string(c.KeyKID): ek[:]},
 		state: map[string]KeyState{string(c.KeyKID): state},
 	}
-	return NewVerifier(TrustBundle{
-		VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub},
-		Resolver:   res,
-		Replay:     newMemReplay(),
-	}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+	return NewVerifier(trustBundleForTest(c, pub, res, newMemReplay())).
+		WithClock(func() time.Time { return time.Unix(1500, 0) })
 }
 
 func TestAC01_CanonicalTLVStrictEncoding(t *testing.T) {
@@ -245,7 +242,7 @@ func TestAC09_RejectedEnvelopeHasNoResolverOrReplayCalls(t *testing.T) {
 	blob, _, pub, ek, c, _, _ := sealOne(t)
 	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyActive}}
 	rep := newMemReplay()
-	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub}, Resolver: res, Replay: rep}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+	v := NewVerifier(trustBundleForTest(c, pub, res, rep)).WithClock(func() time.Time { return time.Unix(1500, 0) })
 
 	b := append([]byte(nil), blob...)
 	b[framingPrefixLen] ^= 0x01
@@ -448,7 +445,22 @@ func TestNT06_BindingFieldSwapAADMismatch(t *testing.T) {
 			t.Fatalf("field %q was not patched", field)
 		}
 		blob := acntFrame(t, priv, patched)
-		v := defaultVerifierFor(t, pub, c, newMemReplay())
+		res := &memResolver{
+			keys:  map[string][]byte{string(c.KeyKID): nil},
+			state: map[string]KeyState{string(c.KeyKID): KeyActive},
+		}
+		var ek [KeyLen]byte
+		for i := range ek {
+			ek[i] = byte(i + 1)
+		}
+		res.keys[string(c.KeyKID)] = ek[:]
+		tb := trustBundleForTest(c, pub, res, newMemReplay())
+		scope := tb.SigningScopes[string(c.SigningKID)]
+		scope.ComponentIDs = append(scope.ComponentIDs, replacement)
+		scope.ArtifactIDs = append(scope.ArtifactIDs, replacement)
+		scope.EngineIDs = append(scope.EngineIDs, replacement)
+		tb.SigningScopes[string(c.SigningKID)] = scope
+		v := NewVerifier(tb).WithClock(func() time.Time { return time.Unix(1500, 0) })
 		if _, err := v.VerifyAndOpen(context.Background(), blob); !errors.Is(err, ErrAEAD) {
 			t.Fatalf("field %q: got %v, want ErrAEAD", field, err)
 		}
@@ -583,11 +595,8 @@ func TestNT08_ConcurrentSameEnvelopeAtMostOnce(t *testing.T) {
 		state: map[string]KeyState{string(c.KeyKID): KeyActive},
 	}
 	rep := newSyncReplay()
-	v := NewVerifier(TrustBundle{
-		VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub},
-		Resolver:   res,
-		Replay:     rep,
-	}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+	v := NewVerifier(trustBundleForTest(c, pub, res, rep)).
+		WithClock(func() time.Time { return time.Unix(1500, 0) })
 
 	const workers = 32
 	var wg sync.WaitGroup
@@ -647,7 +656,7 @@ func TestNT10_RejectedEnvelopeHasNoExecutionSideEffects(t *testing.T) {
 	blob, _, pub, ek, c, _, _ := sealOne(t)
 	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyActive}}
 	rep := newMemReplay()
-	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub}, Resolver: res, Replay: rep}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+	v := NewVerifier(trustBundleForTest(c, pub, res, rep)).WithClock(func() time.Time { return time.Unix(1500, 0) })
 
 	b := append([]byte(nil), blob...)
 	b[framingPrefixLen] ^= 0x01
@@ -690,11 +699,8 @@ func ntVerifier(pub ed25519.PublicKey, ek [KeyLen]byte, c Context) *Verifier {
 		keys:  map[string][]byte{string(c.KeyKID): ek[:]},
 		state: map[string]KeyState{string(c.KeyKID): KeyActive},
 	}
-	return NewVerifier(TrustBundle{
-		VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub},
-		Resolver:   res,
-		Replay:     newMemReplay(),
-	}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+	return NewVerifier(trustBundleForTest(c, pub, res, newMemReplay())).
+		WithClock(func() time.Time { return time.Unix(1500, 0) })
 }
 
 // ntFreshOpen is a fresh valid open that never shares replay state with the
@@ -772,11 +778,8 @@ func TestNT_DecisionTableOracle(t *testing.T) {
 					keys:  map[string][]byte{string(c.KeyKID): ek[:]},
 					state: map[string]KeyState{string(c.KeyKID): KeyRevoked},
 				}
-				v := NewVerifier(TrustBundle{
-					VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub},
-					Resolver:   res,
-					Replay:     newMemReplay(),
-				}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+				v := NewVerifier(trustBundleForTest(c, pub, res, newMemReplay())).
+					WithClock(func() time.Time { return time.Unix(1500, 0) })
 				_, err = v.VerifyAndOpen(context.Background(), blob)
 				return err
 			},

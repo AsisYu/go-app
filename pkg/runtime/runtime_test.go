@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -13,15 +14,24 @@ import (
 )
 
 type fakeEngine struct {
-	ran    bool
-	source []byte
-	err    error
+	ran        bool
+	source     []byte
+	err        error
+	panicNow   bool
+	waitForCTX bool
 }
 
 func (e *fakeEngine) Name() string { return "fake" }
 func (e *fakeEngine) Execute(ctx context.Context, src []byte, h HostBridge) error {
 	e.ran = true
 	e.source = append([]byte(nil), src...)
+	if e.panicNow {
+		panic("engine panic")
+	}
+	if e.waitForCTX {
+		<-ctx.Done()
+		return ctx.Err()
+	}
 	return e.err
 }
 
@@ -122,8 +132,16 @@ func mustVerified(t *testing.T, kind string, plain []byte) envelopev2.VerifiedPa
 	}
 	v := envelopev2.NewVerifier(envelopev2.TrustBundle{
 		VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub},
-		Resolver:   rtKeyResolver{key: ek[:]},
-		Replay:     &rtReplay{seen: map[string]bool{}},
+		SigningScopes: map[string]envelopev2.SigningScope{
+			string(c.SigningKID): {
+				ComponentIDs: []string{c.ComponentID},
+				ArtifactIDs:  []string{c.ArtifactID},
+				EngineIDs:    []string{c.EngineID},
+				PayloadKinds: []string{c.PayloadKind},
+			},
+		},
+		Resolver: rtKeyResolver{key: ek[:]},
+		Replay:   &rtReplay{seen: map[string]bool{}},
 	})
 	vp, err := v.VerifyAndOpen(context.Background(), blob)
 	if err != nil {
@@ -302,6 +320,46 @@ func TestEngineFailureWrapped(t *testing.T) {
 	}
 }
 
+func TestEnginePanicIsRejected(t *testing.T) {
+	eng := &fakeEngine{panicNow: true}
+	l := New(Config{Engine: eng, Host: &fakeHost{}})
+	err := l.Execute(context.Background(), mustVerified(t, "script", []byte("x")))
+	if !errors.Is(err, ErrEngineFailure) {
+		t.Fatalf("want ErrEngineFailure, got %v", err)
+	}
+	if !eng.ran {
+		t.Fatal("engine should have been entered before panicking")
+	}
+}
+
+func TestExecuteRejectsCancelledContextBeforeEngine(t *testing.T) {
+	eng := &fakeEngine{}
+	l := New(Config{Engine: eng, Host: &fakeHost{}})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := l.Execute(ctx, mustVerified(t, "script", []byte("x")))
+	if !errors.Is(err, ErrEngineFailure) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("want wrapped context.Canceled, got %v", err)
+	}
+	if eng.ran {
+		t.Fatal("cancelled execution must not enter the engine")
+	}
+}
+
+func TestExecutePropagatesEngineTimeout(t *testing.T) {
+	eng := &fakeEngine{waitForCTX: true}
+	l := New(Config{Engine: eng, Host: &fakeHost{}})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	err := l.Execute(ctx, mustVerified(t, "script", []byte("x")))
+	if !errors.Is(err, ErrEngineFailure) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("want wrapped context.DeadlineExceeded, got %v", err)
+	}
+	if !eng.ran {
+		t.Fatal("engine should receive the bounded context")
+	}
+}
+
 func TestBridgeDefaultDeny(t *testing.T) {
 	b := NewBridge(nil, nil)
 	if _, err := b.Call("any", nil); !errors.Is(err, ErrUnknownCapability) {
@@ -333,4 +391,59 @@ func TestBridgeTypedWhitelistAndBounds(t *testing.T) {
 	if _, err := b.Call("ok", []Value{{Kind: 99}}); !errors.Is(err, ErrHostArgType) {
 		t.Fatalf("want ErrHostArgType, got %v", err)
 	}
+}
+
+func TestValueConstructors(t *testing.T) {
+	if got := String("x"); got.Kind != KindString || got.Str != "x" {
+		t.Fatalf("String = %+v", got)
+	}
+	if got := Int(42); got.Kind != KindInt || got.Int != 42 {
+		t.Fatalf("Int = %+v", got)
+	}
+	if got := Bool(true); got.Kind != KindBool || !got.Bool {
+		t.Fatalf("Bool = %+v", got)
+	}
+	if got := Null(); got.Kind != KindNull {
+		t.Fatalf("Null = %+v", got)
+	}
+}
+
+func TestBridgeLogSanitizesAndBounds(t *testing.T) {
+	var level, msg string
+	now := time.Unix(123, 0)
+	b := NewBridge(func(gotLevel, gotMsg string) {
+		level, msg = gotLevel, gotMsg
+	}, func() time.Time { return now })
+	b.Log("bad\nlevel", "hello\x00world"+strings.Repeat("x", MaxLogBytes))
+	if strings.ContainsAny(level, "\n\x00") || strings.ContainsRune(msg, '\x00') {
+		t.Fatalf("log was not sanitized: level=%q msg=%q", level, msg)
+	}
+	if len(msg) > MaxLogBytes {
+		t.Fatalf("log length = %d, want <= %d", len(msg), MaxLogBytes)
+	}
+	if got := b.Now(); !got.Equal(now) {
+		t.Fatalf("Now = %v, want %v", got, now)
+	}
+}
+
+func TestBridgeRejectsOversizedNamesAndBadResults(t *testing.T) {
+	b := NewBridge(nil, nil)
+	if _, err := b.Call(strings.Repeat("n", MaxHostStringBytes+1), nil); !errors.Is(err, ErrHostArgLimit) {
+		t.Fatalf("oversized capability name error = %v", err)
+	}
+	b.Register("bad-result", func([]Value) (Value, error) {
+		return Value{Kind: 99}, nil
+	})
+	if _, err := b.Call("bad-result", nil); !errors.Is(err, ErrHostArgType) {
+		t.Fatalf("bad capability result error = %v", err)
+	}
+}
+
+func TestBridgeRegisterNilPanics(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("Register(nil) must panic")
+		}
+	}()
+	NewBridge(nil, nil).Register("nil", nil)
 }

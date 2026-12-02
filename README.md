@@ -42,11 +42,11 @@ pkg/keystore         密钥代生命周期（active/decrypt-only/revoked）
 pkg/payload          下发载荷 + 能力过滤
 pkg/protect/         EXE 保护接口层
 pkg/protect/a                载荷加密（AES-256-GCM + HKDF）
-pkg/protect/b/b1             跳转表扰动 + 噪声段
-pkg/protect/b/b2             控制流平坦化 + 不透明谓词
-pkg/protect/b/b3             完整 VM 骨架（未实现）
+pkg/protect/b/b1             混淆：跳转表扰动 + 噪声段（非安全边界）
+pkg/protect/b/b2             混淆：控制流平坦化 + 不透明谓词（非安全边界）
+pkg/protect/b/b3             混淆：完整 VM 骨架（未实现，非安全边界）
 pkg/protect/transport        HTTPS 密钥源
-pkg/runtime/         加载器核心（Engine/Fetcher/Verifier 接口）
+pkg/runtime/         加载器核心（只执行 envelope/v2 VerifiedPayload）
 pkg/runtime/js               goja 引擎实现
 pkg/runtime/fake             零依赖测试引擎
 cmd/server           服务端（租约签发 + 载荷下发）
@@ -56,6 +56,16 @@ examples/hello       A+B 保护演示
 examples/loader      加载器演示
 docs/                技术文档
 ```
+
+## 旧版 A/B 路径
+
+`pkg/protect` 的 A/B 组合只用于旧载荷的数据保护与代码混淆，**不是认证或
+授权边界，也不能作为代码执行入口**。`Loader.Run` 和 `Loader.LoadAndRun`
+固定返回 `protect.ErrUnauthenticatedExecution`；解密成功不等于获准执行。
+
+唯一支持的执行路径是：envelope/v2 完成验签、绑定和重放检查并返回
+`VerifiedPayload`，再交给 `pkg/runtime.Loader.Execute`。业务代码不得直接
+把解密结果或 VM 字节码送入执行器。
 
 ## 设计原则
 

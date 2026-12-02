@@ -61,7 +61,7 @@ func defaultVerifierFor(t *testing.T, pub ed25519.PublicKey, c Context, replay R
 		ek[i] = byte(i + 1)
 	}
 	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyActive}}
-	return NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub}, Resolver: res, Replay: replay}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+	return NewVerifier(trustBundleForTest(c, pub, res, replay)).WithClock(func() time.Time { return time.Unix(1500, 0) })
 }
 
 func TestATK01_EmptyMandatoryBindingsRejected(t *testing.T) {
@@ -107,7 +107,7 @@ func TestATK02_NilReplayStoreRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyActive}}
-	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub}, Resolver: res, Replay: nil}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+	v := NewVerifier(trustBundleForTest(c, pub, res, nil)).WithClock(func() time.Time { return time.Unix(1500, 0) })
 	if _, err := v.VerifyAndOpen(context.Background(), blob); !errors.Is(err, ErrNoReplay) {
 		t.Fatalf("nil replay store: got %v, want ErrNoReplay", err)
 	}
@@ -207,7 +207,7 @@ func TestATK04_AEADFailureDoesNotConsumeNonce(t *testing.T) {
 
 	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyActive}}
 	rep := newMemReplay()
-	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub}, Resolver: res, Replay: rep}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+	v := NewVerifier(trustBundleForTest(c, pub, res, rep)).WithClock(func() time.Time { return time.Unix(1500, 0) })
 
 	if _, err := v.VerifyAndOpen(context.Background(), bad); !errors.Is(err, ErrAEAD) {
 		t.Fatalf("corrupted ciphertext: got %v, want ErrAEAD", err)
@@ -303,7 +303,7 @@ func TestPackageLevelSealAndVerify(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyActive}}
-	_, err = VerifyAndOpen(context.Background(), blob, TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub}, Resolver: res, Replay: nil})
+	_, err = VerifyAndOpen(context.Background(), blob, trustBundleForTest(c, pub, res, nil))
 	if !errors.Is(err, ErrNoReplay) {
 		t.Fatalf("package VerifyAndOpen nil replay: got %v", err)
 	}

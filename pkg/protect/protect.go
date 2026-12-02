@@ -25,16 +25,18 @@ import (
 
 // 保护相关错误。调用方据此区分「数据损坏」与「授权失败」。
 var (
-	ErrKeyUnavailable     = errors.New("protect: key service unreachable")
-	ErrKeyDenied          = errors.New("protect: key request denied")
-	ErrDecrypt            = errors.New("protect: payload decryption failed")
-	ErrIntegrity          = errors.New("protect: payload integrity mismatch")
-	ErrVMUnsupported      = errors.New("protect: vm opcode unsupported")
-	ErrLicenseExpired     = errors.New("protect: license expired")
-	ErrProtectionDisabled = errors.New("protect: protection layer disabled")
-	ErrNoDecryptor        = errors.New("protect: decryptor not configured")
-	ErrNoKeySource        = errors.New("protect: key source not configured")
-	ErrNoVM               = errors.New("protect: vm not configured")
+	ErrKeyUnavailable           = errors.New("protect: key service unreachable")
+	ErrKeyDenied                = errors.New("protect: key request denied")
+	ErrDecrypt                  = errors.New("protect: payload decryption failed")
+	ErrIntegrity                = errors.New("protect: payload integrity mismatch")
+	ErrVMUnsupported            = errors.New("protect: vm opcode unsupported")
+	ErrLicenseExpired           = errors.New("protect: license expired")
+	ErrProtectionDisabled       = errors.New("protect: protection layer disabled")
+	ErrNoDecryptor              = errors.New("protect: decryptor not configured")
+	ErrNoKeySource              = errors.New("protect: key source not configured")
+	ErrKeyUnsupported           = errors.New("protect: plaintext key delivery unsupported")
+	ErrNoVM                     = errors.New("protect: vm not configured")
+	ErrUnauthenticatedExecution = errors.New("protect: legacy execution disabled; use envelope/v2 and runtime.Loader.Execute")
 )
 
 // Payload 是一份受保护的载荷。它可以是脚本、配置、任意字节。
@@ -83,7 +85,8 @@ type KeySource interface {
 // VM 是 B 维度（代码虚拟化）的执行接口。
 //
 // 内置实现：pkg/protect/b/b1（直通）、b2（平坦化）、b3（完整 VM）。
-// 二次开发可实现自己的指令集。
+// 这些实现只提供混淆，不是安全边界，也不得作为已认证执行主路径：
+// 是否允许执行必须由 envelope/v2 验签、绑定校验和重放检查决定。
 type VM interface {
 	// Run 在给定上下文中执行一份已解密的字节码。
 	// env 提供宿主能力（输出、调用原生函数等）。
@@ -163,7 +166,8 @@ type Options struct {
 	EnableA bool `json:"enable_a"`
 	// EnableB 启用代码虚拟化。
 	EnableB bool `json:"enable_b"`
-	// VMLevel 是 B 的档位：1=直通+混淆, 2=控制流平坦化, 3=完整VM。
+	// VMLevel 是 B 的混淆档位：1=直通+混淆, 2=控制流平坦化, 3=完整VM。
+	// 任何档位都不提供密码学或授权保证。
 	VMLevel int `json:"vm_level"`
 	// KeyRef 默认密钥标识，可被单个载荷覆盖。
 	KeyRef string `json:"key_ref"`

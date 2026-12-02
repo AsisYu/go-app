@@ -10,13 +10,17 @@ FUZZ_TIME="${FUZZ_TIME:-5s}"
 RUN_FUZZ="${RUN_FUZZ:-1}"
 
 # Packages whose statement coverage is part of the Envelope v2 gate.  Every
-# entry must be present and measured or the gate fails.  pkg/keystore,
-# pkg/replay and pkg/trust have all merged, so nothing is allowed to be missing.
+# entry must be present and measured or the gate fails.  The runtime and legacy
+# protect packages are included because execution authorization must never
+# regress below the same coverage floor as the envelope checks.
 COVERAGE_PKGS=(
   ./pkg/envelope/v2
   ./pkg/keystore
   ./pkg/replay
   ./pkg/trust
+  ./pkg/runtime
+  ./pkg/protect
+  ./cmd/app-server
 )
 
 # Packages whose directory may legitimately be absent from the coverage gate

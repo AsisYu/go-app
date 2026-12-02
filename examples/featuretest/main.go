@@ -76,8 +76,16 @@ func main() {
 	// ── 3. 客户端侧：envelope/v2 验签 + 解密 ──
 	verifier := envelopev2.NewVerifier(envelopev2.TrustBundle{
 		VerifyKeys: map[string]ed25519.PublicKey{string(pub): pub},
-		Resolver:   &staticResolver{key: key},
-		Replay:     newMemReplay(),
+		SigningScopes: map[string]envelopev2.SigningScope{
+			string(pub): {
+				ComponentIDs: []string{"featuretest"},
+				ArtifactIDs:  []string{"script.js"},
+				EngineIDs:    []string{"goja/es"},
+				PayloadKinds: []string{"script"},
+			},
+		},
+		Resolver: &staticResolver{key: key},
+		Replay:   newMemReplay(),
 	})
 	vp, err := verifier.VerifyAndOpen(context.Background(), blob)
 	if err != nil {

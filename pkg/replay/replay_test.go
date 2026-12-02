@@ -633,8 +633,16 @@ func TestEnvelopeAEADFailureDoesNotConsumeNonce(t *testing.T) {
 	}
 	vBad := envelopev2.NewVerifier(envelopev2.TrustBundle{
 		VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub},
-		Resolver:   newTestResolver(badEK[:]),
-		Replay:     rep,
+		SigningScopes: map[string]envelopev2.SigningScope{
+			string(c.SigningKID): {
+				ComponentIDs: []string{c.ComponentID},
+				ArtifactIDs:  []string{c.ArtifactID},
+				EngineIDs:    []string{c.EngineID},
+				PayloadKinds: []string{c.PayloadKind},
+			},
+		},
+		Resolver: newTestResolver(badEK[:]),
+		Replay:   rep,
 	}).WithClock(clock)
 	if _, err := vBad.VerifyAndOpen(context.Background(), blob); !errors.Is(err, envelopev2.ErrAEAD) {
 		t.Fatalf("wrong key: got %v, want ErrAEAD", err)
@@ -648,8 +656,16 @@ func TestEnvelopeAEADFailureDoesNotConsumeNonce(t *testing.T) {
 	}
 	vGood := envelopev2.NewVerifier(envelopev2.TrustBundle{
 		VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub},
-		Resolver:   newTestResolver(ek[:]),
-		Replay:     rep2,
+		SigningScopes: map[string]envelopev2.SigningScope{
+			string(c.SigningKID): {
+				ComponentIDs: []string{c.ComponentID},
+				ArtifactIDs:  []string{c.ArtifactID},
+				EngineIDs:    []string{c.EngineID},
+				PayloadKinds: []string{c.PayloadKind},
+			},
+		},
+		Resolver: newTestResolver(ek[:]),
+		Replay:   rep2,
 	}).WithClock(clock)
 	if _, err := vGood.VerifyAndOpen(context.Background(), blob); err != nil {
 		t.Fatalf("correct key: %v", err)

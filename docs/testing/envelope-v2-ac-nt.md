@@ -34,6 +34,7 @@ envelopev2test.RunDecisionTable(t, probe, []envelopev2test.DecisionCase{
 | AC-02 | `TestAC02_SignatureAndAADBindings` | 签名篡改拒绝；签名通过时密文/AAD 绑定失败仍拒绝 |
 | AC-03 | `TestAC03_KeyLifecycleStates` | active/decrypt-only 可开，revoked 拒绝 |
 | AC-04 | `TestAC04_NonceStoreAndRandFailure` | 随机源失败中止；跨 Sealer 重复 nonce 中止 |
+| AC-04a | `TestSigningScope*` | signing_kid 的 component/artifact/engine/payload kind 精确作用域；越权、缺失和空作用域拒绝 |
 | AC-05 | `TestAC05_ReplaySequenceMonotonic` | 首次高 seq 成功，同/低 seq 拒绝 |
 | AC-06 | `TestAC06_BindingFieldTamperRejected` | 篡改绑定字段后签名有效但 AEAD 拒绝 |
 | AC-07 | `TestAC07_BoundedFramingRejections` | 截断、尾随、超大声明长度拒绝 |

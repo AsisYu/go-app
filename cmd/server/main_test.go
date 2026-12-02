@@ -6,9 +6,13 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -57,7 +61,7 @@ func newTestServer(t *testing.T) *server {
 		t.Fatal(err)
 	}
 
-	return &server{
+	s := &server{
 		signer:        signer,
 		keys:          ks,
 		signing:       signingStore,
@@ -69,6 +73,16 @@ func newTestServer(t *testing.T) *server {
 		sessions:      make(map[string]*sessionState),
 		bindings:      make(map[string]string),
 	}
+	s.programSealer, err = s.newProgramSealer(active.Key[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	signingEntry, err := s.signing.Active()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.programSealerSigningKID = signingEntry.KID
+	return s
 }
 
 func doRequest(t *testing.T, s *server, path string, body any, admin bool) *httptest.ResponseRecorder {
@@ -325,16 +339,26 @@ func (r *testReplay) Reserve(_ context.Context, id envelopev2.ReplayIdentity, no
 func (r *testReplay) Commit(_ context.Context, _ envelopev2.ReplayReservation) error   { return nil }
 func (r *testReplay) Rollback(_ context.Context, _ envelopev2.ReplayReservation) error { return nil }
 
-func verifyProgram(t *testing.T, s *server, envelopeB64 string, keys map[string]ed25519.PublicKey) envelopev2.VerifiedPayload {
+func verifyProgram(t *testing.T, envelopeB64 string, keys map[string]ed25519.PublicKey, key []byte) envelopev2.VerifiedPayload {
 	t.Helper()
 	blob, err := base64.RawURLEncoding.DecodeString(envelopeB64)
 	if err != nil {
 		t.Fatalf("decode envelope: %v", err)
 	}
+	scopes := make(map[string]envelopev2.SigningScope, len(keys))
+	for kid := range keys {
+		scopes[kid] = envelopev2.SigningScope{
+			ComponentIDs: []string{"program"},
+			ArtifactIDs:  []string{"main", "chat"},
+			EngineIDs:    []string{"goja/es", "goja"},
+			PayloadKinds: []string{"script"},
+		}
+	}
 	v := envelopev2.NewVerifier(envelopev2.TrustBundle{
-		VerifyKeys: keys,
-		Resolver:   testKeyResolver{s: s},
-		Replay:     &testReplay{},
+		VerifyKeys:    keys,
+		SigningScopes: scopes,
+		Resolver:      sessionProgramResolver{key: key, epoch: 1},
+		Replay:        &testReplay{},
 	})
 	vp, err := v.VerifyAndOpen(context.Background(), blob)
 	if err != nil {
@@ -351,6 +375,211 @@ func TestProgramKeyRequiresAdminToken(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), base64.RawURLEncoding.EncodeToString(s.activeKey.Key[:])) {
 		t.Fatal("unauthorized response must not return key material")
+	}
+}
+
+func TestProgramKeyAuthenticatedStillReturnsNoMaterial(t *testing.T) {
+	s := newTestServer(t)
+	rec := doRequest(t, s, "/program/key", map[string]any{"key_kid": "program-v1", "key_epoch": 1}, true)
+	if rec.Code != http.StatusGone {
+		t.Fatalf("authenticated /program/key status = %d, want 410", rec.Code)
+	}
+	activeKey := base64.RawURLEncoding.EncodeToString(s.activeKey.Key[:])
+	if strings.Contains(rec.Body.String(), activeKey) {
+		t.Fatal("authenticated /program/key response must not contain encryption key material")
+	}
+}
+
+type sessionProgramResolver struct {
+	key   []byte
+	epoch uint64
+}
+
+func (r sessionProgramResolver) State(_ context.Context, _ []byte, keyEpoch uint64) (envelopev2.KeyState, error) {
+	if keyEpoch != r.epoch {
+		return 0, fmt.Errorf("unexpected key epoch %d", keyEpoch)
+	}
+	return envelopev2.KeyActive, nil
+}
+
+func (r sessionProgramResolver) Resolve(_ context.Context, _ []byte, keyEpoch uint64) ([]byte, error) {
+	if keyEpoch != r.epoch {
+		return nil, fmt.Errorf("unexpected key epoch %d", keyEpoch)
+	}
+	return append([]byte(nil), r.key...), nil
+}
+
+func issueProgramSession(t *testing.T, s *server, seed string) (string, []byte) {
+	t.Helper()
+	ts := httptest.NewServer(newMux(s))
+	defer ts.Close()
+	req, _ := validIssueRequest(t, seed)
+	var issued issueResp
+	if code := postJSONAt(t, ts.URL+"/issue", req, &issued); code != http.StatusOK {
+		t.Fatalf("/issue status = %d, want 200", code)
+	}
+	s.mu.RLock()
+	st := s.sessions[issued.SessionID]
+	s.mu.RUnlock()
+	if st == nil {
+		t.Fatalf("issued session %q was not stored", issued.SessionID)
+	}
+	return issued.SessionID, append([]byte(nil), st.SessionKey...)
+}
+
+func TestProgramRequiresIssuedSessionAndUsesDerivedSessionKey(t *testing.T) {
+	s := newTestServer(t)
+	sid, sessionKey := issueProgramSession(t, s, "program-session-card")
+
+	missing := doRequest(t, s, "/program", map[string]any{
+		"device_id": "device-1",
+		"build_id":  "build-1",
+		"nonce":     "nonce-1",
+		"caps":      []string{"general"},
+	}, false)
+	if missing.Code != http.StatusBadRequest {
+		t.Fatalf("/program without session_id status = %d, want 400", missing.Code)
+	}
+
+	program := doJSON(t, s, "/program", map[string]any{
+		"session_id": sid,
+		"device_id":  "device-1",
+		"build_id":   "build-1",
+		"nonce":      "nonce-1",
+		"caps":       []string{"general"},
+	}, false)
+	if len(program) != 1 {
+		t.Fatalf("/program response must contain only envelope, got %v", program)
+	}
+	envelopeB64, _ := program["envelope"].(string)
+	blob, err := base64.RawURLEncoding.DecodeString(envelopeB64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := trustedSigningKeys(t, s, s.rootPub)
+	scopes := make(map[string]envelopev2.SigningScope, len(keys))
+	for kid := range keys {
+		scopes[kid] = envelopev2.SigningScope{
+			ComponentIDs: []string{"program"},
+			ArtifactIDs:  []string{"main", "chat"},
+			EngineIDs:    []string{"goja/es", "goja"},
+			PayloadKinds: []string{"script"},
+		}
+	}
+	verifier := envelopev2.NewVerifier(envelopev2.TrustBundle{
+		VerifyKeys:    keys,
+		SigningScopes: scopes,
+		Resolver:      sessionProgramResolver{key: sessionKey, epoch: 1},
+		Replay:        &testReplay{},
+	})
+	vp, err := verifier.VerifyAndOpen(context.Background(), blob)
+	if err != nil {
+		t.Fatalf("VerifyAndOpen with issued session key: %v", err)
+	}
+	if string(vp.Plaintext()) != programSource {
+		t.Fatal("verified program plaintext mismatch")
+	}
+	if vp.Header().SessionID != sid {
+		t.Fatalf("program session binding = %q, want %q", vp.Header().SessionID, sid)
+	}
+}
+
+func TestTamperedOrMissingEnvelopeCannotProduceVerifiedPayload(t *testing.T) {
+	s := newTestServer(t)
+	sid, sessionKey := issueProgramSession(t, s, "program-tamper-card")
+	program := doJSON(t, s, "/program", map[string]any{
+		"session_id": sid,
+		"device_id":  "device-1",
+		"build_id":   "build-1",
+		"nonce":      "nonce-1",
+		"caps":       []string{"general"},
+	}, false)
+	blob, err := base64.RawURLEncoding.DecodeString(program["envelope"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := append([]byte(nil), blob...)
+	tampered[len(tampered)-1] ^= 0xff
+
+	keys := trustedSigningKeys(t, s, s.rootPub)
+	scopes := make(map[string]envelopev2.SigningScope, len(keys))
+	for kid := range keys {
+		scopes[kid] = envelopev2.SigningScope{
+			ComponentIDs: []string{"program"},
+			ArtifactIDs:  []string{"main", "chat"},
+			EngineIDs:    []string{"goja/es", "goja"},
+			PayloadKinds: []string{"script"},
+		}
+	}
+	verifier := envelopev2.NewVerifier(envelopev2.TrustBundle{
+		VerifyKeys:    keys,
+		SigningScopes: scopes,
+		Resolver:      sessionProgramResolver{key: sessionKey, epoch: 1},
+		Replay:        &testReplay{},
+	})
+	if _, err := verifier.VerifyAndOpen(context.Background(), tampered); err == nil {
+		t.Fatal("tampered envelope produced an executable VerifiedPayload")
+	}
+	if _, err := verifier.VerifyAndOpen(context.Background(), nil); err == nil {
+		t.Fatal("missing envelope produced an executable VerifiedPayload")
+	}
+}
+
+func TestNonActiveSigningRevocationDoesNotBlockProgramIssuance(t *testing.T) {
+	s := newTestServer(t)
+	sid, sessionKey := issueProgramSession(t, s, "program-revoke-card")
+	rot := doJSON(t, s, "/signing/rotate", nil, true)
+	newKID, _ := rot["signing_kid"].(string)
+	if newKID == "" {
+		t.Fatalf("missing rotated signing kid: %v", rot)
+	}
+	if rec := doRequest(t, s, "/signing/revoke", map[string]any{"kid": signingKID}, true); rec.Code != http.StatusOK {
+		t.Fatalf("revoke non-active signing kid status = %d, want 200", rec.Code)
+	}
+	s.mu.RLock()
+	cachedAfterOldRevoke := s.programSealer
+	s.mu.RUnlock()
+	if cachedAfterOldRevoke == nil {
+		t.Fatal("revoking a non-active signing kid must not clear the active program sealer")
+	}
+
+	program := doJSON(t, s, "/program", map[string]any{
+		"session_id": sid,
+		"device_id":  "device-1",
+		"build_id":   "build-1",
+		"nonce":      "nonce-after-revoke",
+		"caps":       []string{"general"},
+	}, false)
+	blob, err := base64.RawURLEncoding.DecodeString(program["envelope"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys := trustedSigningKeys(t, s, s.rootPub)
+	verifier := envelopev2.NewVerifier(envelopev2.TrustBundle{
+		VerifyKeys: keys,
+		SigningScopes: map[string]envelopev2.SigningScope{
+			newKID: {
+				ComponentIDs: []string{"program"},
+				ArtifactIDs:  []string{"main", "chat"},
+				EngineIDs:    []string{"goja/es", "goja"},
+				PayloadKinds: []string{"script"},
+			},
+		},
+		Resolver: sessionProgramResolver{key: sessionKey, epoch: 1},
+		Replay:   &testReplay{},
+	})
+	if _, err := verifier.VerifyAndOpen(context.Background(), blob); err != nil {
+		t.Fatalf("program after non-active signing revocation: %v", err)
+	}
+
+	if rec := doRequest(t, s, "/signing/revoke", map[string]any{"kid": newKID}, true); rec.Code != http.StatusOK {
+		t.Fatalf("revoke active signing kid status = %d, want 200", rec.Code)
+	}
+	s.mu.RLock()
+	cachedAfterActiveRevoke := s.programSealer
+	s.mu.RUnlock()
+	if cachedAfterActiveRevoke != nil {
+		t.Fatal("revoking the active signing kid must clear the cached program sealer")
 	}
 }
 
@@ -374,18 +603,20 @@ func TestRotateRequiresAdminToken(t *testing.T) {
 func TestProgramSealedAndVerifiable(t *testing.T) {
 	s := newTestServer(t)
 	keys := trustedSigningKeys(t, s, s.rootPub)
+	sid, key := issueProgramSession(t, s, "program-sealed-card")
 
 	envB64, _ := doJSON(t, s, "/program", map[string]any{
-		"device_id": "device-1",
-		"build_id":  "build-1",
-		"nonce":     "nonce-1",
-		"caps":      []string{"general"},
+		"session_id": sid,
+		"device_id":  "device-1",
+		"build_id":   "build-1",
+		"nonce":      "nonce-1",
+		"caps":       []string{"general"},
 	}, false)["envelope"].(string)
 	if envB64 == "" {
 		t.Fatal("missing envelope in /program response")
 	}
 
-	vp := verifyProgram(t, s, envB64, keys)
+	vp := verifyProgram(t, envB64, keys, key)
 	if got := string(vp.Plaintext()); got != programSource {
 		t.Fatalf("decrypted program mismatch: got %d bytes, want %d bytes", len(got), len(programSource))
 	}
@@ -397,15 +628,17 @@ func TestProgramSealedAndVerifiable(t *testing.T) {
 func TestSigningRotationChangesProgramSignature(t *testing.T) {
 	s := newTestServer(t)
 	keys1 := trustedSigningKeys(t, s, s.rootPub)
+	sid, key := issueProgramSession(t, s, "program-rotation-card")
 
 	env1, _ := doJSON(t, s, "/program", map[string]any{
-		"device_id": "device-1",
-		"build_id":  "build-1",
-		"nonce":     "nonce-1",
-		"caps":      []string{"general"},
+		"session_id": sid,
+		"device_id":  "device-1",
+		"build_id":   "build-1",
+		"nonce":      "nonce-1",
+		"caps":       []string{"general"},
 	}, false)["envelope"].(string)
 
-	vp1 := verifyProgram(t, s, env1, keys1)
+	vp1 := verifyProgram(t, env1, keys1, key)
 	kid1 := string(vp1.Header().SigningKID)
 	if kid1 == "" {
 		t.Fatal("empty signing kid in first envelope")
@@ -418,14 +651,15 @@ func TestSigningRotationChangesProgramSignature(t *testing.T) {
 	}
 
 	env2, _ := doJSON(t, s, "/program", map[string]any{
-		"device_id": "device-1",
-		"build_id":  "build-1",
-		"nonce":     "nonce-2",
-		"caps":      []string{"general"},
+		"session_id": sid,
+		"device_id":  "device-1",
+		"build_id":   "build-1",
+		"nonce":      "nonce-2",
+		"caps":       []string{"general"},
 	}, false)["envelope"].(string)
 
 	keys2 := trustedSigningKeys(t, s, s.rootPub)
-	vp2 := verifyProgram(t, s, env2, keys2)
+	vp2 := verifyProgram(t, env2, keys2, key)
 	if got := string(vp2.Header().SigningKID); got != kid2 {
 		t.Fatalf("second envelope signing kid = %q, want %q", got, kid2)
 	}
@@ -436,6 +670,7 @@ func TestSigningRotationChangesProgramSignature(t *testing.T) {
 
 func TestSigningRevokeAffectsProgramIssuance(t *testing.T) {
 	s := newTestServer(t)
+	sid, _ := issueProgramSession(t, s, "program-revoke-active-card")
 
 	rev := doJSON(t, s, "/signing/revoke", map[string]any{"kid": signingKID}, true)
 	if rev["revoked"] != signingKID {
@@ -444,10 +679,11 @@ func TestSigningRevokeAffectsProgramIssuance(t *testing.T) {
 
 	// 唯一签名密钥被吊销后，/program 无法再签发信封。
 	rec := doRequest(t, s, "/program", map[string]any{
-		"device_id": "device-1",
-		"build_id":  "build-1",
-		"nonce":     "nonce-1",
-		"caps":      []string{"general"},
+		"session_id": sid,
+		"device_id":  "device-1",
+		"build_id":   "build-1",
+		"nonce":      "nonce-1",
+		"caps":       []string{"general"},
 	}, false)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("/program after revoke status = %d, want 503", rec.Code)
@@ -727,4 +963,166 @@ func trustSigningKeys(s *server, pinnedRoot ed25519.PublicKey) (map[string]ed255
 		return nil, trust.ErrNoSigningKeys
 	}
 	return keys, err
+}
+
+func TestMetadataAndBundleNegativePaths(t *testing.T) {
+	s := newTestServer(t)
+	demo, err := newDemoServer(testAdminToken)
+	if err != nil || demo.programSealer == nil {
+		t.Fatalf("newDemoServer = %v, %v", demo, err)
+	}
+	if rec := doRequest(t, s, "/keys", nil, false); rec.Code != http.StatusOK {
+		t.Fatalf("/keys status = %d", rec.Code)
+	}
+	if rec := doRequest(t, s, "/trust/root", nil, false); rec.Code != http.StatusOK {
+		t.Fatalf("/trust/root status = %d", rec.Code)
+	}
+	if token := randomAdminToken(); token == "" {
+		t.Fatal("random admin token is empty")
+	}
+	if rec := doRequest(t, s, "/bundle", map[string]any{"session_id": "missing"}, false); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unknown bundle session status = %d", rec.Code)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/bundle", nil)
+	rec := httptest.NewRecorder()
+	s.handleBundle(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /bundle status = %d", rec.Code)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/bundle", strings.NewReader("{"))
+	rec = httptest.NewRecorder()
+	s.handleBundle(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed /bundle status = %d", rec.Code)
+	}
+
+	sid, _ := issueProgramSession(t, s, "expired-bundle-card")
+	s.mu.Lock()
+	s.sessions[sid].ExpiresAt = time.Now().Add(-time.Minute)
+	s.mu.Unlock()
+	if rec := doRequest(t, s, "/bundle", map[string]any{"session_id": sid}, false); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expired bundle session status = %d", rec.Code)
+	}
+}
+
+func TestIssueNegativePaths(t *testing.T) {
+	s := newTestServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/issue", nil)
+	rec := httptest.NewRecorder()
+	s.handleIssue(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /issue status = %d", rec.Code)
+	}
+	for _, body := range []string{"{", `{}`, `{"subject":"s","device_id":"d","bind_server":"b","build_id":"x","client_pub":"!!!"}`} {
+		req := httptest.NewRequest(http.MethodPost, "/issue", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		s.handleIssue(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("/issue body %q status = %d", body, rec.Code)
+		}
+	}
+}
+
+func TestProgramNegativePathsAndSealerValidation(t *testing.T) {
+	s := newTestServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/program", nil)
+	rec := httptest.NewRecorder()
+	s.handleProgram(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /program status = %d", rec.Code)
+	}
+	for _, body := range []string{"{", `{}`, `{"session_id":"missing","device_id":"d","nonce":"n"}`} {
+		req := httptest.NewRequest(http.MethodPost, "/program", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		s.handleProgram(rec, req)
+		want := http.StatusBadRequest
+		if strings.Contains(body, "missing") {
+			want = http.StatusUnauthorized
+		}
+		if rec.Code != want {
+			t.Fatalf("/program body %q status = %d, want %d", body, rec.Code, want)
+		}
+	}
+
+	sid, _ := issueProgramSession(t, s, "program-negative-card")
+	if rec := doRequest(t, s, "/program", map[string]any{
+		"session_id": sid, "device_id": "other", "build_id": "build-1", "nonce": "n",
+	}, false); rec.Code != http.StatusForbidden {
+		t.Fatalf("binding mismatch status = %d", rec.Code)
+	}
+	s.mu.Lock()
+	s.sessions[sid].ExpiresAt = time.Now().Add(-time.Minute)
+	s.mu.Unlock()
+	if rec := doRequest(t, s, "/program", map[string]any{
+		"session_id": sid, "device_id": "device-1", "build_id": "build-1", "nonce": "n",
+	}, false); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expired program session status = %d", rec.Code)
+	}
+
+	s.programNonces = nil
+	if _, err := s.newProgramSealer(make([]byte, envelopev2.KeyLen)); err == nil {
+		t.Fatal("newProgramSealer without nonce store must fail")
+	}
+}
+
+func TestSigningRevokeValidationAndNonceCollision(t *testing.T) {
+	s := newTestServer(t)
+	req := httptest.NewRequest(http.MethodGet, "/signing/revoke", nil)
+	req.Header.Set("Authorization", "Bearer "+testAdminToken)
+	rec := httptest.NewRecorder()
+	s.handleSigningRevoke(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /signing/revoke status = %d", rec.Code)
+	}
+	for _, body := range []string{"{", `{}`, `{"kid":"missing"}`} {
+		req := httptest.NewRequest(http.MethodPost, "/signing/revoke", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+testAdminToken)
+		rec := httptest.NewRecorder()
+		s.handleSigningRevoke(rec, req)
+		if rec.Code == http.StatusOK {
+			t.Fatalf("invalid revoke %q unexpectedly succeeded", body)
+		}
+	}
+
+	nonces := newMemNonceStore()
+	id := envelopev2.ReplayIdentity{KeyKID: []byte("kid"), KeyEpoch: 1, SessionID: "sid"}
+	if err := nonces.Reserve(context.Background(), id, []byte("nonce")); err != nil {
+		t.Fatal(err)
+	}
+	if err := nonces.Reserve(context.Background(), id, []byte("nonce")); !errors.Is(err, envelopev2.ErrNonce) {
+		t.Fatalf("duplicate nonce error = %v", err)
+	}
+}
+
+func TestRealServerLoaderEnvelopeExecution(t *testing.T) {
+	goBin, err := exec.LookPath("go")
+	if err != nil {
+		t.Skip("go toolchain not available")
+	}
+	s, err := newDemoServer(testAdminToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(newMux(s))
+	defer ts.Close()
+
+	cmd := exec.Command(goBin, "run", "../../examples/loader",
+		"-server", ts.URL,
+		"-trust-root", base64.RawURLEncoding.EncodeToString(s.rootPub),
+		"-device", "dev-01",
+		"-build", "build-20260101",
+		"-subject", "demo-card-key",
+		"-bind", "server-a",
+		"-engine", "fake",
+	)
+	cmd.Env = append(os.Environ(),
+		"APP_TRUST_STATE="+filepath.Join(t.TempDir(), "loader-trust.json"),
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("real server -> loader execution failed: %v\n%s", err, out)
+	}
+	if !bytes.Contains(out, []byte("[done] 执行完成")) {
+		t.Fatalf("loader did not execute the verified payload:\n%s", out)
+	}
 }

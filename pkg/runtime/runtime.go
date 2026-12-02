@@ -136,10 +136,18 @@ func (l *Loader) Execute(ctx context.Context, p envelopev2.VerifiedPayload) erro
 	}
 }
 
-func (l *Loader) executeScript(ctx context.Context, source []byte) error {
+func (l *Loader) executeScript(ctx context.Context, source []byte) (err error) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return fmt.Errorf("%w: %w", ErrEngineFailure, ctxErr)
+	}
 	if len(source) > MaxSourceBytes {
 		return fmt.Errorf("%w: %d bytes", ErrSourceTooLarge, len(source))
 	}
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("%w: panic: %v", ErrEngineFailure, recovered)
+		}
+	}()
 	if err := l.cfg.Engine.Execute(ctx, source, l.cfg.Host); err != nil {
 		return fmt.Errorf("%w: %w", ErrEngineFailure, err)
 	}

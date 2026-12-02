@@ -78,6 +78,7 @@ type SigningTrust struct {
 	hasRoot    bool
 	pins       map[string]ed25519.PublicKey
 	signedKids map[string]ed25519.PublicKey
+	scopes     map[string]envelopev2.SigningScope
 }
 
 // NewSigningTrust returns an empty signing trust.
@@ -85,6 +86,7 @@ func NewSigningTrust() *SigningTrust {
 	return &SigningTrust{
 		pins:       make(map[string]ed25519.PublicKey),
 		signedKids: make(map[string]ed25519.PublicKey),
+		scopes:     make(map[string]envelopev2.SigningScope),
 	}
 }
 
@@ -112,6 +114,18 @@ func (t *SigningTrust) PinKid(kid string, pub ed25519.PublicKey) error {
 	return nil
 }
 
+// PinKidWithScope pins a signing kid and its mandatory envelope signing scope.
+func (t *SigningTrust) PinKidWithScope(kid string, pub ed25519.PublicKey, scope envelopev2.SigningScope) error {
+	if err := scope.Validate(); err != nil {
+		return err
+	}
+	if err := t.PinKid(kid, pub); err != nil {
+		return err
+	}
+	t.scopes[kid] = cloneSigningScope(scope)
+	return nil
+}
+
 // AddSignedKid verifies and installs a root-signed kid.  A root must be
 // pinned first.
 func (t *SigningTrust) AddSignedKid(sk SignedKid) error {
@@ -122,6 +136,35 @@ func (t *SigningTrust) AddSignedKid(sk SignedKid) error {
 		return err
 	}
 	t.signedKids[sk.KID] = append(ed25519.PublicKey(nil), sk.PublicKey...)
+	return nil
+}
+
+// AddSignedKidWithScope verifies, installs, and scopes a root-signed kid.
+func (t *SigningTrust) AddSignedKidWithScope(sk SignedKid, scope envelopev2.SigningScope) error {
+	if err := scope.Validate(); err != nil {
+		return err
+	}
+	if err := t.AddSignedKid(sk); err != nil {
+		return err
+	}
+	t.scopes[sk.KID] = cloneSigningScope(scope)
+	return nil
+}
+
+// SetScope installs the mandatory envelope signing scope for a trusted kid.
+func (t *SigningTrust) SetScope(kid string, scope envelopev2.SigningScope) error {
+	if err := ValidateKID(kid); err != nil {
+		return err
+	}
+	if err := scope.Validate(); err != nil {
+		return err
+	}
+	if _, ok := t.pins[kid]; !ok {
+		if _, ok := t.signedKids[kid]; !ok {
+			return fmt.Errorf("%w: %s", ErrUnknownKid, kid)
+		}
+	}
+	t.scopes[kid] = cloneSigningScope(scope)
 	return nil
 }
 
@@ -150,6 +193,36 @@ func (t *SigningTrust) VerifyKeys() (map[string]ed25519.PublicKey, error) {
 		return nil, ErrNoSigningKeys
 	}
 	return out, nil
+}
+
+// SigningScopes returns a complete kid -> scope map suitable for
+// envelopev2.TrustBundle. Every trusted signing kid must have a valid scope.
+func (t *SigningTrust) SigningScopes() (map[string]envelopev2.SigningScope, error) {
+	keys, err := t.VerifyKeys()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]envelopev2.SigningScope, len(keys))
+	for kid := range keys {
+		scope, ok := t.scopes[kid]
+		if !ok {
+			return nil, fmt.Errorf("%w: signing_kid %q has no scope", envelopev2.ErrScope, kid)
+		}
+		if err := scope.Validate(); err != nil {
+			return nil, err
+		}
+		out[kid] = cloneSigningScope(scope)
+	}
+	return out, nil
+}
+
+func cloneSigningScope(scope envelopev2.SigningScope) envelopev2.SigningScope {
+	return envelopev2.SigningScope{
+		ComponentIDs: append([]string(nil), scope.ComponentIDs...),
+		ArtifactIDs:  append([]string(nil), scope.ArtifactIDs...),
+		EngineIDs:    append([]string(nil), scope.EngineIDs...),
+		PayloadKinds: append([]string(nil), scope.PayloadKinds...),
+	}
 }
 
 // EncryptionTrust adapts keystore.EncryptionStore to envelopev2.KeyResolver

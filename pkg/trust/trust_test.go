@@ -316,18 +316,23 @@ func TestEncryptionTrustAdapterDrivesVerifyAndOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	signingTrust := NewSigningTrust()
-	if err := signingTrust.PinKid("signing-1", signingPub); err != nil {
+	if err := signingTrust.PinKidWithScope("signing-1", signingPub, testSigningScope(c)); err != nil {
 		t.Fatal(err)
 	}
 	verifyKeys, err := signingTrust.VerifyKeys()
 	if err != nil {
 		t.Fatal(err)
 	}
+	signingScopes, err := signingTrust.SigningScopes()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	v := envelopev2.NewVerifier(envelopev2.TrustBundle{
-		VerifyKeys: verifyKeys,
-		Resolver:   encTrust.Resolver(),
-		Replay:     newTrustReplay(),
+		VerifyKeys:    verifyKeys,
+		SigningScopes: signingScopes,
+		Resolver:      encTrust.Resolver(),
+		Replay:        newTrustReplay(),
 	}).WithClock(func() time.Time { return time.Unix(1500, 0) })
 
 	out, err := v.VerifyAndOpen(context.Background(), blob)
@@ -336,6 +341,160 @@ func TestEncryptionTrustAdapterDrivesVerifyAndOpen(t *testing.T) {
 	}
 	if string(out.Plaintext()) != "hello trust" {
 		t.Fatalf("plaintext = %q", out.Plaintext())
+	}
+}
+
+func TestSigningTrustScopeDeniesCrossComponent(t *testing.T) {
+	signingPub, signingPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks := keystore.NewEncryptionStore()
+	active, err := ks.Generate("kid-a", 1, time.Unix(1000, 0), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealer, err := envelopev2.NewSealer(signingPriv, active.Key[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealer = sealer.WithNonceStore(newTrustNonceStore())
+
+	c := envelopev2.Context{
+		SigningKID:   []byte("signing-1"),
+		KeyKID:       []byte("kid-a"),
+		KeyEpoch:     1,
+		BuildID:      "build-1",
+		ServerID:     "server-1",
+		ComponentID:  "component-b",
+		ArtifactID:   "artifact-1",
+		SessionID:    "session-1",
+		DeviceIDHash: []byte{1, 2, 3, 4},
+		IssuedAt:     1000,
+		NotAfter:     2000,
+		Seq:          7,
+		PayloadKind:  "config",
+		EngineID:     "engine-1",
+		VMOpcodes:    1,
+		CapsDigest:   []byte{5, 6, 7, 8},
+	}
+	blob, err := sealer.Seal(context.Background(), []byte("cross component"), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	encTrust, err := NewEncryptionTrust(ks, []string{"kid-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := NewSigningTrust()
+	scope := testSigningScope(c)
+	scope.ComponentIDs = []string{"component-a"}
+	if err := st.PinKidWithScope("signing-1", signingPub, scope); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := st.VerifyKeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	scopes, err := st.SigningScopes()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	v := envelopev2.NewVerifier(envelopev2.TrustBundle{
+		VerifyKeys:    keys,
+		SigningScopes: scopes,
+		Resolver:      encTrust.Resolver(),
+		Replay:        newTrustReplay(),
+	}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+	if _, err := v.VerifyAndOpen(context.Background(), blob); !errors.Is(err, envelopev2.ErrScope) {
+		t.Fatalf("cross-component signature: got %v, want ErrScope", err)
+	}
+}
+
+func TestSigningTrustScopesAreMandatoryAndValidated(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := envelopev2.SigningScope{
+		ComponentIDs: []string{"component-a"},
+		ArtifactIDs:  []string{"artifact-a"},
+		EngineIDs:    []string{"engine-a"},
+		PayloadKinds: []string{"script"},
+	}
+	st := NewSigningTrust()
+	if err := st.PinKid("signing-a", pub); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SigningScopes(); !errors.Is(err, envelopev2.ErrScope) {
+		t.Fatalf("unscoped kid: got %v, want ErrScope", err)
+	}
+	if err := st.PinKidWithScope("signing-a", pub, envelopev2.SigningScope{}); !errors.Is(err, envelopev2.ErrScope) {
+		t.Fatalf("empty scope: got %v, want ErrScope", err)
+	}
+	if err := st.SetScope("missing", scope); !errors.Is(err, ErrUnknownKid) {
+		t.Fatalf("unknown kid: got %v, want ErrUnknownKid", err)
+	}
+	if err := st.SetScope("signing-a", scope); err != nil {
+		t.Fatal(err)
+	}
+	scopes, err := st.SigningScopes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !scopes["signing-a"].Allows(envelopev2.Context{
+		ComponentID: "component-a",
+		ArtifactID:  "artifact-a",
+		EngineID:    "engine-a",
+		PayloadKind: "script",
+	}) {
+		t.Fatal("installed scope does not allow its exact binding")
+	}
+}
+
+func TestAddSignedKidWithScope(t *testing.T) {
+	rootPub, rootPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kidPub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := envelopev2.SigningScope{
+		ComponentIDs: []string{"component-a"},
+		ArtifactIDs:  []string{"artifact-a"},
+		EngineIDs:    []string{"engine-a"},
+		PayloadKinds: []string{"config"},
+	}
+	sk := SignedKid{
+		KID:           "signed-a",
+		PublicKey:     kidPub,
+		RootSignature: ed25519.Sign(rootPriv, SigningKidMessage("signed-a", kidPub)),
+	}
+	st := NewSigningTrust()
+	if err := st.PinRoot(rootPub); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddSignedKidWithScope(sk, envelopev2.SigningScope{}); !errors.Is(err, envelopev2.ErrScope) {
+		t.Fatalf("empty scope: got %v, want ErrScope", err)
+	}
+	if err := st.AddSignedKidWithScope(sk, scope); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SigningScopes(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func testSigningScope(c envelopev2.Context) envelopev2.SigningScope {
+	return envelopev2.SigningScope{
+		ComponentIDs: []string{c.ComponentID},
+		ArtifactIDs:  []string{c.ArtifactID},
+		EngineIDs:    []string{c.EngineID},
+		PayloadKinds: []string{c.PayloadKind},
 	}
 }
 

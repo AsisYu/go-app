@@ -1,5 +1,9 @@
 // Package b2 是 B 维度的第 2 档：控制流平坦化。
 //
+// SECURITY: b2 is an obfuscation layer, not a security or trust boundary.
+// It must not be used to authorize or authenticate execution; those decisions
+// belong to envelope/v2.
+//
 // 与 b1 的区别：b1 只打乱指令顺序，b2 把控制流改写成状态机。
 //
 // 原理：
@@ -51,20 +55,20 @@ type State struct {
 
 // Op 是指令。b2 的指令集比 b1 大，但仍刻意保持小。
 type Op struct {
-	Code  byte
-	Arg   int64
-	ArgS  string
+	Code byte
+	Arg  int64
+	ArgS string
 }
 
 // 指令集。
 const (
-	OpNoop   byte = 0x10
-	OpWrite  byte = 0x20
-	OpCall   byte = 0x30
-	OpLoad   byte = 0x40
-	OpStore  byte = 0x41
-	OpAdd    byte = 0x50
-	OpJmpIf  byte = 0x60
+	OpNoop  byte = 0x10
+	OpWrite byte = 0x20
+	OpCall  byte = 0x30
+	OpLoad  byte = 0x40
+	OpStore byte = 0x41
+	OpAdd   byte = 0x50
+	OpJmpIf byte = 0x60
 )
 
 // Program 是 b2 的字节码。
@@ -233,9 +237,9 @@ func (v *VM) Run(ctx context.Context, code []byte, env protect.Environment) erro
 // 而求值后恒为真，不影响控制流。
 func opaqueTrue(x uint32) bool {
 	xx := uint64(x)
-	prod := xx * (xx + 1)      // 恒偶数
-	_ = prod & 0xFFFFFFFF      // 截断到 32 位，模拟真实寄存器宽度
-	return prod&1 == 0         // 恒真
+	prod := xx * (xx + 1) // 恒偶数
+	_ = prod & 0xFFFFFFFF // 截断到 32 位，模拟真实寄存器宽度
+	return prod&1 == 0    // 恒真
 }
 
 func execOp(op Op, env protect.Environment, regs map[int64]int64) error {
