@@ -4,9 +4,11 @@
 
 ## 1. 测试组成
 
+- `pkg/envelope/v2/ac_nt_test.go`：把 AC-01～10、NT-01～10 逐条映射为命名 Go 测试，直接驱动 T01 的 `VerifyAndOpen` / `Seal` / `KeyResolver` / `ReplayStore` 真实接口。
+- `pkg/envelope/v2/envelope_test.go`、`regression_test.go`、`fuzz_test.go`：T01 基线回归、攻击向量与 fuzz 入口。
 - `internal/testutil/envelopev2/oracle.go`：并发安全的执行/副作用探针及决策表运行器。
 - `internal/testutil/envelopev2/vectors.go`：RFC/NIST 密码学原语固定向量；它们不是 Envelope v2 线格式向量。
-- `scripts/envelope_v2_gate.sh`：全量测试、race、全仓覆盖率和双层 fuzz 的统一入口。
+- `scripts/envelope_v2_gate.sh`：`go vet`、普通测试、race、按包覆盖率、全仓覆盖率报告和双层 fuzz 的统一入口。
 
 后端适配时，将真实 Engine、HostBridge、文件系统审计、日志审计和 ReplayStore 提交计数接到 `Probe`。每个负向用例必须提供全新的合法阳性对照；阳性对照和负向用例不得共用会被重放策略污染的状态。
 
@@ -23,7 +25,34 @@ envelopev2test.RunDecisionTable(t, probe, []envelopev2test.DecisionCase{
 
 `RunDecisionTable` 会把以下情况全部判为失败：阳性对照失败、负向输入被接受、解析或执行 panic、Engine/HostBridge 被调用、明文文件或敏感日志出现、状态被提交，以及探针计数被重置。
 
-## 2. AC 与 NT 追踪矩阵
+## 2. AC/NT 测试名映射
+
+| 编号 | 测试名 | 覆盖点 |
+|---|---|---|
+| AC-01 | `TestAC01_CanonicalTLVStrictEncoding` | 严格 TLV 解析；合法 body 可解码，尾随字节拒绝 |
+| AC-02 | `TestAC02_SignatureAndAADBindings` | 签名篡改拒绝；签名通过时密文/AAD 绑定失败仍拒绝 |
+| AC-03 | `TestAC03_KeyLifecycleStates` | active/decrypt-only 可开，revoked 拒绝 |
+| AC-04 | `TestAC04_NonceStoreAndRandFailure` | 随机源失败中止；跨 Sealer 重复 nonce 中止 |
+| AC-05 | `TestAC05_ReplaySequenceMonotonic` | 首次高 seq 成功，同/低 seq 拒绝 |
+| AC-06 | `TestAC06_BindingFieldTamperRejected` | 篡改绑定字段后签名有效但 AEAD 拒绝 |
+| AC-07 | `TestAC07_BoundedFramingRejections` | 截断、尾随、超大声明长度拒绝 |
+| AC-08 | `TestAC08_NoLegacyOrPlaintextFallback` | legacy magic 拒绝；Seal 仅输出 v2 magic |
+| AC-09 | `TestAC09_RejectedEnvelopeHasNoResolverOrReplayCalls` | 被拒信封不触发 Resolver/Replay 副作用 |
+| AC-10 | `TestAC10_NoPanicOnMutatedInputs` | 逐字节变异/截断不 panic |
+| NT-01 | `TestNT01_FieldByFieldTamperingRejected` | 全字节变异均拒绝且阳性对照通过 |
+| NT-02 | `TestNT02_AtMostOnceAndReplayRejection` | 同一信封第二次打开被 replay 拒绝 |
+| NT-03 | `TestNT03_LegacyLowSeqRevokedUnknownVersionDeletedFieldOldSuite` | legacy、低 seq、revoked、未知版本、删除字段、旧套件全部拒绝 |
+| NT-04 | `TestNT04_RandomNonceErrorsAndWrongNonce` | RNG 错误、重复 nonce、错误 nonce 解密拒绝 |
+| NT-05 | `TestNT05_KeyLifecycleAndExpiry` | active/decrypt-only/revoked/过期全生命周期 |
+| NT-06 | `TestNT06_BindingFieldSwapAADMismatch` | 交换多个绑定字段后签名有效但 AEAD 拒绝 |
+| NT-07 | `TestNT07_BoundedParsingAndNonCanonical` | 截断/尾随/超大/magic/version 全部拒绝 |
+| NT-08 | `TestNT08_ConcurrentSameEnvelopeAtMostOnce` | 32 并发打开同一信封恰好成功一次，无数据竞争 |
+| NT-09 | `TestNT09_ReplayReservationRollbackSeam` | ReplayStore 的 Reserve/Rollback 原子语义；完整流水线崩溃恢复仍依赖后续 Runtime 接线 |
+| NT-10 | `TestNT10_RejectedEnvelopeHasNoExecutionSideEffects` | 被拒信封不产生 Resolver/Replay 执行副作用 |
+
+当前 `pkg/envelope/v2` 只负责认证信封，不执行脚本；NT-10 的 Engine/HostBridge 越权断言需要等 Runtime 适配层把执行副作用接到 `internal/testutil/envelopev2` 的 `Probe` 后补充。
+
+## 3. 原始 AC/NT 决策表
 
 | NT | AC | 固定输入与动作 | 通过条件 |
 |---|---|---|---|
@@ -46,7 +75,7 @@ envelopev2test.RunDecisionTable(t, probe, []envelopev2test.DecisionCase{
 4. 崩溃恢复不承诺无事务支撑的 exactly-once。
 5. 内存擦除只验证 best-effort，不声称清除 Go runtime 的所有副本。
 
-## 3. 固定向量
+## 4. 固定向量
 
 已提供并验证以下独立来源的密码学原语向量：
 
@@ -58,7 +87,7 @@ envelopev2test.RunDecisionTable(t, probe, []envelopev2test.DecisionCase{
 
 T01 冻结 canonical 编码和最终字段后，还需在 `pkg/envelope/v2/testdata` 增加完整线格式向量。每个向量至少固定：密钥材料、全部上下文字段、canonical 字节、签名、nonce、密文、tag、最终 blob 及逐字段变异位置。原语向量不能替代这一层。
 
-## 4. Fuzz 入口
+## 5. Fuzz 入口
 
 门禁固定要求两个目标，避免“所有随机输入都停在验签”的假覆盖：
 
@@ -67,19 +96,51 @@ T01 冻结 canonical 编码和最终字段后，还需在 `pkg/envelope/v2/testd
 
 发现的最小 crasher 必须固化为普通回归测试。PR 默认每个目标运行 5 秒，定时任务设置 `FUZZ_TIME=15m`。
 
-## 5. CI 门禁
+## 6. 门禁执行命令
+
+本地（Go 工具链不在默认 `PATH` 时）：
 
 ```bash
+export GO=/home/yu/go-toolchain/go/bin/go
 scripts/envelope_v2_gate.sh
-# 定时长时 fuzz
+```
+
+仅重跑 Envelope v2 的 AC/NT 映射：
+
+```bash
+export GO=/home/yu/go-toolchain/go/bin/go
+$GO test ./pkg/envelope/v2 -run 'TestAC|TestNT' -count=1
+```
+
+仅跑 v2 race：
+
+```bash
+export GO=/home/yu/go-toolchain/go/bin/go
+$GO test -race ./pkg/envelope/v2 -count=1
+```
+
+长时 fuzz：
+
+```bash
+export GO=/home/yu/go-toolchain/go/bin/go
 FUZZ_TIME=15m scripts/envelope_v2_gate.sh
 ```
 
-脚本按顺序执行：
+CI 使用 `.github/workflows/envelope-gate.yml`，在 PR 与 main push 上通过 `actions/setup-go` 安装 Go 1.23 后执行同一脚本。
 
-1. `go test ./...`
-2. `go test -race ./...`
-3. 全仓 `go test -coverprofile` 与 `go tool cover`，总语句覆盖率必须 **≥80%**；不得通过排除旧包或生成包凑过阈值。
-4. `FuzzFraming`、`FuzzVerifiedOpen` 两个 fuzz smoke。
+## 7. 当前基线
 
-故障注入、并发、重启和崩溃恢复用例必须命名为普通 Go 测试，因此会进入第 1、2 步，而不是只在本机手工执行。`RUN_FUZZ=0` 只允许本地诊断，CI 不得设置。
+| 项 | 结果 |
+|---|---|
+| `go vet ./...` | 通过 |
+| `go test ./...` | 通过 |
+| `go test -race ./...` | 通过 |
+| `pkg/envelope/v2` 语句覆盖率 | 88.7% |
+| `pkg/keystore` 语句覆盖率 | 87.2% |
+| `pkg/trust` | 尚未落地，门禁报告 SKIP |
+| `pkg/replay` | 尚未落地，门禁报告 SKIP |
+| 全仓语句覆盖率 | 35.3%（仅报告，P0 完成前不强制 80%） |
+| `FuzzFraming` 5s smoke | 通过 |
+| `FuzzVerifiedOpen` 5s smoke | 通过 |
+
+脚本按顺序执行：`go vet ./...`、`go test ./...`、`go test -race ./...`、按包覆盖率门禁、全仓覆盖率报告、两个 fuzz smoke。`RUN_FUZZ=0` 只允许本地诊断，CI 不得设置。

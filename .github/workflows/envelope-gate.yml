@@ -1,0 +1,21 @@
+name: Envelope v2 gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  envelope-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.23'
+          cache: true
+      - name: Run Envelope v2 test and coverage gate
+        run: scripts/envelope_v2_gate.sh
+        env:
+          GO: go
