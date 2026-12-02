@@ -73,6 +73,11 @@ func (m *memReplay) Reserve(ctx context.Context, id ReplayIdentity, nonce []byte
 	return ReplayReservation{identity: id, nonce: append([]byte(nil), nonce...), seq: seq, prevSeq: prev, hadPrev: had}, nil
 }
 
+func (m *memReplay) Commit(ctx context.Context, r ReplayReservation) error {
+	// In-memory test seam: Reserve already made the reservation permanent.
+	return nil
+}
+
 func (m *memReplay) Rollback(ctx context.Context, r ReplayReservation) error {
 	ik := m.idKey(r.identity)
 	delete(m.nonceSeen, ik+":"+string(r.nonce))
