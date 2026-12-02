@@ -65,7 +65,6 @@ type keyReq struct {
 }
 
 type keyResp struct {
-	Key      string `json:"key"` // base64url 编码的 32 字节主密钥
 	NotAfter int64  `json:"not_after"`
 	Error    string `json:"error"`
 }
@@ -100,7 +99,9 @@ func (s *HTTPSource) Fetch(ctx context.Context, p protect.Payload) ([]byte, erro
 		}
 		lastErr = err
 		// 授权被拒是终态，不重试
-		if errors.Is(err, protect.ErrKeyDenied) || errors.Is(err, protect.ErrLicenseExpired) {
+		if errors.Is(err, protect.ErrKeyDenied) ||
+			errors.Is(err, protect.ErrLicenseExpired) ||
+			errors.Is(err, protect.ErrKeyUnsupported) {
 			return nil, err
 		}
 	}
@@ -130,6 +131,7 @@ func (s *HTTPSource) once(ctx context.Context, body []byte) ([]byte, error) {
 
 	switch resp.StatusCode {
 	case http.StatusOK:
+		return nil, fmt.Errorf("%w: use a verified signed key lease", protect.ErrKeyUnsupported)
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return nil, fmt.Errorf("%w: %s", protect.ErrKeyDenied, kr.Error)
 	case http.StatusPaymentRequired, http.StatusGone:
@@ -137,18 +139,6 @@ func (s *HTTPSource) once(ctx context.Context, body []byte) ([]byte, error) {
 	default:
 		return nil, fmt.Errorf("key service status %d: %s", resp.StatusCode, kr.Error)
 	}
-
-	key, err := base64.RawURLEncoding.DecodeString(kr.Key)
-	if err != nil {
-		return nil, fmt.Errorf("%w: key decode: %v", protect.ErrKeyUnavailable, err)
-	}
-	if len(key) != 32 {
-		return nil, fmt.Errorf("%w: key length %d", protect.ErrKeyUnavailable, len(key))
-	}
-	if kr.NotAfter > 0 && time.Now().Unix() > kr.NotAfter {
-		return nil, fmt.Errorf("%w: key expired", protect.ErrLicenseExpired)
-	}
-	return key, nil
 }
 
 // StaticSource 是离线/测试用密钥源。生产环境不应使用。

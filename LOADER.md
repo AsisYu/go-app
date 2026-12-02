@@ -37,7 +37,7 @@
 ## 实测输出
 
 ```
-[boot] 服务端公钥: JXz77uyAImKvCZbl...
+[boot] 信任根: JXz77uyAImKvCZbl...
 [boot] 引擎: goja/es
 [boot] 开始启动流程
 [done] 执行完成，宿主调用 2 次，日志 9 条
@@ -54,32 +54,33 @@
 
 服务端日志：
 ```
-下发程序 1DWXcB0LbB5X: 明文 723 字节 → 密文 781 字节, keyRef=program/main
+下发程序 1DWXcB0LbB5X: 明文 723 字节 -> envelope 781 字节, key_kid=program-v1
 ```
 
 ## 安全校验顺序
 
 ```
-1. 校验配置完整（缺依赖直接报错）
-2. 校验载荷未过期
-3. 解码 payload/signature
-4. ★ 验签（未通过前不解密、不解析）
-5. 请求密钥
-6. AES-256-GCM 解密 + keyRef 校验
-7. 交给引擎执行
-8. 擦除密钥与源码
+1. 带外预置 Ed25519 信任根，验证 root-signed signing manifest
+2. 生成客户端临时 X25519 密钥，换取签名租约
+3. 先验租约签名和全部绑定项，再用 ECDH/HKDF 派生每会话密钥
+4. 用签名租约的 session_id 请求 envelope/v2 程序
+5. 用 signing_kid scope 限制 + TrustBundle 验签并解密
+6. 只把 VerifiedPayload 交给 runtime.Execute
+7. 擦除密钥与源码
 ```
 
-**第 4 步在前**：解析器漏洞、整数溢出、内存耗尽都无法在签名未通过时被触达。
+**验签在解析与执行之前**：旧 payload/signature/key_ref 字段没有执行入口，
+篡改或删除 v2 envelope 都会在进入 runtime 前失败。
 
 ## 负面测试结果
 
 | 攻击 | 结果 |
 |---|---|
-| 用别人的载荷换密钥 | `403 payload not issued by this server` |
-| KeyRef 不匹配 | `403` |
-| 签名被篡改 | `runtime: payload signature invalid` |
-| 载荷过期 | `runtime: access denied by server` |
+| 篡改 v2 envelope | `envelope/v2: signature verification failed` |
+| 删除 v2 envelope | `program response missing envelope` |
+| 只返回旧 payload/signature/key_ref | 加载器拒绝执行 |
+| `/program/key` 未授权 | `401 Unauthorized` |
+| `/program/key` 已授权 | `410 Gone`，不返回密钥材料 |
 
 ## 引擎选择
 

@@ -34,6 +34,7 @@ var (
 	ErrProtectionDisabled = errors.New("protect: protection layer disabled")
 	ErrNoDecryptor        = errors.New("protect: decryptor not configured")
 	ErrNoKeySource        = errors.New("protect: key source not configured")
+	ErrKeyUnsupported     = errors.New("protect: plaintext key delivery unsupported")
 	ErrNoVM               = errors.New("protect: vm not configured")
 )
 

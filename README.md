@@ -46,7 +46,7 @@ pkg/protect/b/b1             混淆：跳转表扰动 + 噪声段（非安全边
 pkg/protect/b/b2             混淆：控制流平坦化 + 不透明谓词（非安全边界）
 pkg/protect/b/b3             混淆：完整 VM 骨架（未实现，非安全边界）
 pkg/protect/transport        HTTPS 密钥源
-pkg/runtime/         加载器核心（Engine/Fetcher/Verifier 接口）
+pkg/runtime/         加载器核心（只执行 envelope/v2 VerifiedPayload）
 pkg/runtime/js               goja 引擎实现
 pkg/runtime/fake             零依赖测试引擎
 cmd/server           服务端（租约签发 + 载荷下发）
