@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -28,10 +29,18 @@ func TestLeaseTrustIgnoresReplacedPubKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rootSig, err := trustSigningKid(rootPriv, signingSigner.SigningKID(), signingSigner.PublicKey())
-	if err != nil {
-		t.Fatal(err)
-	}
+	now := time.Now()
+	manifestResponse := newReplaySigningKeysResponse(t, rootPriv, replayManifest{
+		Version:    1,
+		Generation: 1,
+		IssuedAt:   now.Unix(),
+		NotAfter:   now.Add(trust.DefaultSigningManifestTTL).Unix(),
+		Kids: []replayManifestKid{{
+			KID:       signingSigner.SigningKID(),
+			PublicKey: signingSigner.PublicKeyB64(),
+		}},
+	})
+	t.Setenv("APP_TRUST_STATE", filepath.Join(t.TempDir(), "manifest.json"))
 
 	attackerPub, _, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -46,13 +55,7 @@ func TestLeaseTrustIgnoresReplacedPubKey(t *testing.T) {
 		})
 	})
 	mux.HandleFunc("/signing/keys", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"signed_kids": []map[string]string{{
-				"kid":            signingSigner.SigningKID(),
-				"public_key":     signingSigner.PublicKeyB64(),
-				"root_signature": base64.RawURLEncoding.EncodeToString(rootSig),
-			}},
-		})
+		_ = json.NewEncoder(w).Encode(manifestResponse)
 	})
 	ts := httptest.NewServer(mux)
 	defer ts.Close()
@@ -65,7 +68,7 @@ func TestLeaseTrustIgnoresReplacedPubKey(t *testing.T) {
 		t.Fatalf("trust bootstrap fetched unauthenticated /pubkey %d times", pubkeyHits)
 	}
 
-	now := time.Unix(1_800_000_000, 0)
+	now = time.Unix(1_800_000_000, 0)
 	serverPair, err := session.NewEphemeralPair()
 	if err != nil {
 		t.Fatal(err)

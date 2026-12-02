@@ -111,9 +111,66 @@ func doJSON(t *testing.T, s *server, path string, body any, admin bool) map[stri
 	return out
 }
 
-// trustedSigningKeys walks the demo's root + root-signed-kid endpoints through
-// pkg/trust, returning the verified kid -> public key map.  This is exactly the
-// client-side trust bootstrap the demo is meant to exercise.
+func fetchSigningManifest(t *testing.T, s *server) (trust.SigningManifest, map[string]ed25519.PublicKey) {
+	t.Helper()
+	rec := doRequest(t, s, "/signing/keys", nil, false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/signing/keys status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Manifest trust.SigningManifest `json:"manifest"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := trust.VerifySigningManifest(s.rootPub, out.Manifest, time.Now())
+	if err != nil {
+		t.Fatalf("verify signing manifest: %v", err)
+	}
+	return out.Manifest, keys
+}
+
+func TestSigningKeysServeFreshSignedManifestAndPropagateRevocation(t *testing.T) {
+	s := newTestServer(t)
+
+	first, keys := fetchSigningManifest(t, s)
+	if first.Generation == 0 {
+		t.Fatal("manifest generation must be positive")
+	}
+	if _, ok := keys[signingKID]; !ok {
+		t.Fatalf("initial manifest keys = %v, want %s", keys, signingKID)
+	}
+
+	rot := doJSON(t, s, "/signing/rotate", nil, true)
+	newKID, _ := rot["signing_kid"].(string)
+	if newKID == "" {
+		t.Fatalf("rotation response = %v", rot)
+	}
+	second, keys := fetchSigningManifest(t, s)
+	if second.Generation <= first.Generation {
+		t.Fatalf("manifest generation did not advance: first=%d second=%d", first.Generation, second.Generation)
+	}
+	if _, ok := keys[signingKID]; ok {
+		t.Fatal("revoked kid must be absent from the next signed manifest")
+	}
+	if _, ok := keys[newKID]; !ok {
+		t.Fatalf("rotated kid %s missing from manifest keys %v", newKID, keys)
+	}
+
+	if rec := doRequest(t, s, "/signing/revoke", map[string]any{"kid": newKID}, true); rec.Code != http.StatusOK {
+		t.Fatalf("revoke final kid status = %d, want 200", rec.Code)
+	}
+	third, finalKeys := fetchSigningManifest(t, s)
+	if third.Generation <= second.Generation {
+		t.Fatalf("manifest generation did not advance after final revoke: second=%d third=%d", second.Generation, third.Generation)
+	}
+	if len(finalKeys) != 0 {
+		t.Fatalf("final revocation manifest keys = %v, want none", finalKeys)
+	}
+}
+
+// trustedSigningKeys verifies the root-signed manifest returned by the demo's
+// /signing/keys endpoint through pkg/trust.
 func trustedSigningKeys(t *testing.T, s *server, pinnedRoot ed25519.PublicKey) map[string]ed25519.PublicKey {
 	t.Helper()
 	keys, err := trustSigningKeys(s, pinnedRoot)
@@ -559,27 +616,21 @@ func TestIssueHTTPRejectsOldLeaseAfterSigningRotationAndRevocation(t *testing.T)
 }
 
 func trustSigningKeys(s *server, pinnedRoot ed25519.PublicKey) (map[string]ed25519.PublicKey, error) {
-	st := trust.NewSigningTrust()
-	if err := st.PinRoot(pinnedRoot); err != nil {
-		return nil, err
-	}
 	req := httptest.NewRequest(http.MethodGet, "/signing/keys", nil)
 	rec := httptest.NewRecorder()
 	s.handleSigningKeys(rec, req)
-	out := map[string]any{}
+	if rec.Code != http.StatusOK {
+		return nil, fmt.Errorf("signing manifest status %d: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Manifest trust.SigningManifest `json:"manifest"`
+	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		return nil, err
 	}
-	kids, _ := out["signed_kids"].([]any)
-	for _, k := range kids {
-		m := k.(map[string]any)
-		pubRaw, _ := base64.RawURLEncoding.DecodeString(m["public_key"].(string))
-		sigRaw, _ := base64.RawURLEncoding.DecodeString(m["root_signature"].(string))
-		if err := st.AddSignedKid(trust.SignedKid{
-			KID: m["kid"].(string), PublicKey: ed25519.PublicKey(pubRaw), RootSignature: sigRaw,
-		}); err != nil {
-			return nil, err
-		}
+	keys, err := trust.VerifySigningManifest(pinnedRoot, out.Manifest, time.Now())
+	if err == nil && len(keys) == 0 {
+		return nil, trust.ErrNoSigningKeys
 	}
-	return st.VerifyKeys()
+	return keys, err
 }

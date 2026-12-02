@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -18,6 +19,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -175,40 +177,29 @@ func fetchSigningKeys(base string, pinnedRoot ed25519.PublicKey) (map[string]ed2
 	}
 	defer resp.Body.Close()
 	var out struct {
-		SignedKids []struct {
-			KID           string `json:"kid"`
-			PublicKey     string `json:"public_key"`
-			RootSignature string `json:"root_signature"`
-		} `json:"signed_kids"`
+		Manifest trust.SigningManifest `json:"manifest"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(&out); err != nil {
 		return nil, err
 	}
 
-	st := trust.NewSigningTrust()
-	if err := st.PinRoot(pinnedRoot); err != nil {
-		return nil, err
-	}
-	for _, kid := range out.SignedKids {
-		pub, err := base64.RawURLEncoding.DecodeString(kid.PublicKey)
-		if err != nil {
-			return nil, err
-		}
-		sig, err := base64.RawURLEncoding.DecodeString(kid.RootSignature)
-		if err != nil {
-			return nil, err
-		}
-		if err := st.AddSignedKid(trust.SignedKid{
-			KID: kid.KID, PublicKey: ed25519.PublicKey(pub), RootSignature: sig,
-		}); err != nil {
-			return nil, err
-		}
-	}
-	keys, err := st.VerifyKeys()
+	statePath, err := loaderManifestStatePath(pinnedRoot)
 	if err != nil {
 		return nil, err
 	}
-	return keys, nil
+	return trust.NewManifestState(statePath).Accept(pinnedRoot, out.Manifest, time.Now())
+}
+
+func loaderManifestStatePath(root ed25519.PublicKey) (string, error) {
+	if path := os.Getenv("APP_TRUST_STATE"); path != "" {
+		return path, nil
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("trust manifest state directory: %w", err)
+	}
+	sum := sha256.Sum256(root)
+	return filepath.Join(dir, "go-app", fmt.Sprintf("trust-%x.json", sum[:8])), nil
 }
 
 func fetchProgram(ctx context.Context, base, device, build, nonce string) ([]byte, error) {

@@ -2,8 +2,10 @@ package signing
 
 import (
 	"crypto/ed25519"
+	"encoding/base64"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/AsisYu/go-app/pkg/trust"
 )
@@ -47,5 +49,35 @@ func TestSignKidValidation(t *testing.T) {
 	}
 	if _, err := SignKid(rootPriv, "kid", []byte{1}); !errors.Is(err, trust.ErrInvalidKey) {
 		t.Fatalf("short public key must fail, got %v", err)
+	}
+}
+
+func TestSignManifestRoundTrip(t *testing.T) {
+	rootPub, rootPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kidPub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1_800_000_000, 0)
+	m := trust.SigningManifest{
+		Version:    trust.SigningManifestVersion,
+		Generation: 9,
+		IssuedAt:   now.Unix(),
+		NotAfter:   now.Add(trust.DefaultSigningManifestTTL).Unix(),
+		Kids: []trust.SigningManifestKid{{
+			KID:       "signing-9",
+			PublicKey: base64.RawURLEncoding.EncodeToString(kidPub),
+		}},
+	}
+	sig, err := SignManifest(rootPriv, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Signature = base64.RawURLEncoding.EncodeToString(sig)
+	if _, err := trust.VerifySigningManifest(rootPub, m, now); err != nil {
+		t.Fatalf("signed manifest must verify: %v", err)
 	}
 }

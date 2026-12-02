@@ -16,6 +16,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"time"
 
 	"crypto/sha256"
@@ -217,42 +218,32 @@ func parsePinnedTrustRoot(encoded string) (ed25519.PublicKey, error) {
 
 func fetchLeaseVerifier(ctx context.Context, base string, pinnedRoot ed25519.PublicKey) (*lease.Verifier, error) {
 	var out struct {
-		SignedKids []struct {
-			KID           string `json:"kid"`
-			PublicKey     string `json:"public_key"`
-			RootSignature string `json:"root_signature"`
-		} `json:"signed_kids"`
+		Manifest trust.SigningManifest `json:"manifest"`
 	}
 	if err := httpGetJSON(ctx, base+"/signing/keys", &out); err != nil {
 		return nil, err
 	}
-
-	st := trust.NewSigningTrust()
-	if err := st.PinRoot(pinnedRoot); err != nil {
+	statePath, err := manifestStatePath(pinnedRoot)
+	if err != nil {
 		return nil, err
 	}
-	for _, kid := range out.SignedKids {
-		pubRaw, err := base64.RawURLEncoding.DecodeString(kid.PublicKey)
-		if err != nil {
-			return nil, fmt.Errorf("signing kid %q public key: %w", kid.KID, err)
-		}
-		rootSig, err := base64.RawURLEncoding.DecodeString(kid.RootSignature)
-		if err != nil {
-			return nil, fmt.Errorf("signing kid %q root signature: %w", kid.KID, err)
-		}
-		if err := st.AddSignedKid(trust.SignedKid{
-			KID:           kid.KID,
-			PublicKey:     ed25519.PublicKey(pubRaw),
-			RootSignature: rootSig,
-		}); err != nil {
-			return nil, err
-		}
-	}
-	keys, err := st.VerifyKeys()
+	keys, err := trust.NewManifestState(statePath).Accept(pinnedRoot, out.Manifest, time.Now())
 	if err != nil {
 		return nil, err
 	}
 	return lease.NewVerifierWithKeys(keys)
+}
+
+func manifestStatePath(root ed25519.PublicKey) (string, error) {
+	if path := os.Getenv("APP_TRUST_STATE"); path != "" {
+		return path, nil
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("trust manifest state directory: %w", err)
+	}
+	sum := sha256.Sum256(root)
+	return filepath.Join(dir, "go-app", fmt.Sprintf("trust-%x.json", sum[:8])), nil
 }
 
 func fetchActiveKeyVersion(ctx context.Context, base string) (int, error) {

@@ -29,6 +29,9 @@ go run ./cmd/server -addr :8443
 APP_TRUST_ROOT=<pinned-root> go run ./examples/loader -server http://127.0.0.1:8443 -device dev-01
 ```
 
+客户端把已接受的签名 manifest generation 持久化到用户配置目录；如需在
+测试或隔离环境中覆盖该位置，可设置 `APP_TRUST_STATE=/path/to/state.json`。
+
 ## 包结构
 
 ```

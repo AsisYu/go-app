@@ -37,8 +37,13 @@ type server struct {
 	keys    *keystore.EncryptionStore
 	signing *keystore.SigningStore
 
-	// rootPriv/rootPub 是 demo 的离线信任根，用于给 SigningStore 里的每个
-	// active signing kid 签发 root-signed kid 语句（见 /signing/keys）。
+	// manifestGeneration is advanced under mu whenever /signing/keys emits a new
+	// root-signed manifest. Using wall-clock nanoseconds when the counter is
+	// empty keeps a fresh process from regressing a persisted client generation.
+	manifestGeneration uint64
+
+	// rootPriv/rootPub 是 demo 的离线信任根，用于签名包含当前 active kid
+	// 集合、单调 generation 与有效期的新鲜度 manifest（见 /signing/keys）。
 	rootPriv ed25519.PrivateKey
 	rootPub  ed25519.PublicKey
 
@@ -187,15 +192,9 @@ func (s *server) handleKeys(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleSigningKeys(w http.ResponseWriter, r *http.Request) {
-	// 返回每个 active signing kid 的 root-signed kid 语句。客户端先 pin 信任
-	// 根公钥，再校验这些语句后得到可信 kid -> 公钥映射，而不是直接信任
-	// 网络上取到的公钥。该响应只含公钥与签名，绝无签名私钥。
-	type signedKid struct {
-		KID           string `json:"kid"`
-		PublicKey     string `json:"public_key"`
-		RootSignature string `json:"root_signature"`
-	}
-	out := []signedKid{}
+	// 返回一份由离线 root 整体签名的 manifest。generation 单调递增，并带
+	// 签发/过期时间；客户端持久化最大 generation，拒绝回退和重放。
+	kids := []trust.SigningManifestKid{}
 	for _, info := range s.signing.List() {
 		if info.State != keystore.SigningActive.String() {
 			continue
@@ -205,22 +204,34 @@ func (s *server) handleSigningKeys(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		pub := ed25519.PrivateKey(e.Key).Public().(ed25519.PublicKey)
-		sig, err := trustsigning.SignKid(s.rootPriv, info.KID, pub)
-		if err != nil {
-			continue
-		}
-		// 自检：签出的 kid 语句必须能被自己的信任根验过，防止签发侧实现
-		// 与 pkg/trust 的验签定义漂移。
-		if err := trust.VerifyKid(s.rootPub, info.KID, pub, sig); err != nil {
-			continue
-		}
-		out = append(out, signedKid{
-			KID:           info.KID,
-			PublicKey:     base64.RawURLEncoding.EncodeToString(pub),
-			RootSignature: base64.RawURLEncoding.EncodeToString(sig),
+		kids = append(kids, trust.SigningManifestKid{
+			KID:       info.KID,
+			PublicKey: base64.RawURLEncoding.EncodeToString(pub),
 		})
 	}
-	writeJSON(w, 200, map[string]any{"signed_kids": out})
+	now := time.Now()
+	s.mu.Lock()
+	generation := uint64(now.UnixNano())
+	if generation <= s.manifestGeneration {
+		generation = s.manifestGeneration + 1
+	}
+	s.manifestGeneration = generation
+	s.mu.Unlock()
+
+	manifest := trust.SigningManifest{
+		Version:    trust.SigningManifestVersion,
+		Generation: generation,
+		IssuedAt:   now.Unix(),
+		NotAfter:   now.Add(trust.DefaultSigningManifestTTL).Unix(),
+		Kids:       kids,
+	}
+	sig, err := trustsigning.SignManifest(s.rootPriv, manifest)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	manifest.Signature = base64.RawURLEncoding.EncodeToString(sig)
+	writeJSON(w, http.StatusOK, map[string]any{"manifest": manifest})
 }
 
 func (s *server) handleTrustRoot(w http.ResponseWriter, r *http.Request) {
