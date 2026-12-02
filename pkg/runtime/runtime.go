@@ -141,7 +141,7 @@ func (l *Loader) executeScript(ctx context.Context, source []byte) error {
 		return fmt.Errorf("%w: %d bytes", ErrSourceTooLarge, len(source))
 	}
 	if err := l.cfg.Engine.Execute(ctx, source, l.cfg.Host); err != nil {
-		return fmt.Errorf("%w: %v", ErrEngineFailure, err)
+		return fmt.Errorf("%w: %w", ErrEngineFailure, err)
 	}
 	return nil
 }

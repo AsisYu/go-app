@@ -344,12 +344,36 @@ func (h *host) Call(name string, args []apprt.Value) (apprt.Value, error) {
 			total += a.Int
 		}
 		return apprt.Int(total), nil
+	case "get_session":
+		return apprt.String("TestPlayer"), nil
+	case "chat_cooldown_seconds":
+		return apprt.Int(5), nil
+	case "chat_cooldown_remaining":
+		return apprt.Int(3), nil
+	case "send_chat":
+		if len(args) != 1 || args[0].Kind != apprt.KindString {
+			return apprt.Value{}, apprt.ErrHostArgType
+		}
+		return apprt.String("已发送: " + args[0].Str), nil
+	case "scan_region":
+		if len(args) != 1 || args[0].Kind != apprt.KindInt {
+			return apprt.Value{}, apprt.ErrHostArgType
+		}
+		return apprt.Int(7), nil
+	case "scan_region_ms":
+		return apprt.Int(12), nil
 	case "report":
 		h.reports++
 		if h.reporter != nil {
-			var data any
-			if len(args) > 0 {
-				data = args[0]
+			data := make(map[string]any, 3)
+			if len(args) > 0 && args[0].Kind == apprt.KindBool {
+				data["ok"] = args[0].Bool
+			}
+			if len(args) > 1 && args[1].Kind == apprt.KindBool {
+				data["chat"] = args[1].Bool
+			}
+			if len(args) > 2 && args[2].Kind == apprt.KindInt {
+				data["ores"] = args[2].Int
 			}
 			h.reporter.Send(data)
 		}

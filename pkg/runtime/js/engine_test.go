@@ -100,6 +100,46 @@ func TestCatastrophicRegexRespectsExecutionTimeout(t *testing.T) {
 	}
 }
 
+func TestQueuedExecutionHonorsContextDeadline(t *testing.T) {
+	eng := New()
+	eng.Timeout = 2 * time.Second
+	b, _ := newTestBridge()
+
+	entered := make(chan struct{})
+	b.Register("block", func(args []runtime.Value) (runtime.Value, error) {
+		close(entered)
+		time.Sleep(200 * time.Millisecond)
+		return runtime.Null(), nil
+	})
+
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- eng.Execute(context.Background(), []byte(`hostCall("block");`), b)
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("long execution did not enter engine")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := eng.Execute(ctx, []byte(`hostCall("echo", "queued");`), b)
+	elapsed := time.Since(start)
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("queued execution should return deadline error, got %v", err)
+	}
+	if elapsed > 120*time.Millisecond {
+		t.Fatalf("queued execution waited for long predecessor: %v", elapsed)
+	}
+	if firstErr := <-firstDone; firstErr != nil {
+		t.Fatalf("long execution failed: %v", firstErr)
+	}
+}
+
 func TestPanicScriptDoesNotCrashHost(t *testing.T) {
 	eng := New()
 	b, _ := newTestBridge()

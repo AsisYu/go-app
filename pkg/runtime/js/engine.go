@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"sync"
 	"time"
 
 	"github.com/AsisYu/go-app/pkg/runtime"
@@ -44,10 +43,13 @@ const (
 // a regex is compiled (which happens lazily during RunString) and reads it
 // again nowhere else; to give each execution its own regex deadline we have to
 // swap that package-level global around RunString.  Serializing executions
-// makes the swap safe even under concurrent callers.
-var execMu sync.Mutex
+// makes the swap safe even under concurrent callers.  It is a one-slot channel
+// rather than a sync.Mutex so waiting for admission remains context-aware.
+var execMu = make(chan struct{}, 1)
 
 func init() {
+	execMu <- struct{}{}
+
 	// regexp2's DefaultMatchTimeout defaults to math.MaxInt64, which suppresses
 	// timeout checking entirely.  Set a finite fallback so a native backtracking
 	// hang cannot outlive the engine's own timeout; the real per-execution bound
@@ -109,8 +111,36 @@ func (e *Engine) Execute(ctx context.Context, source []byte, host runtime.HostBr
 	if len(source) > runtime.MaxSourceBytes {
 		return fmt.Errorf("%w: %d bytes", runtime.ErrSourceTooLarge, len(source))
 	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return executionContextError(ctxErr)
+	}
 
+	// Admit before constructing the VM so a request that expires while queued
+	// never enters the engine.  The second check closes the race between the
+	// channel receive and a deadline expiring at the same instant.
+	select {
+	case <-ctx.Done():
+		return executionContextError(ctx.Err())
+	case <-execMu:
+	}
+	defer func() { execMu <- struct{}{} }()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return executionContextError(ctxErr)
+	}
+
+	// Compute both the engine limit and the regexp limit only after admission.
+	// Otherwise a queued execution would reuse a timeout measured before it
+	// waited for the previous script.
 	timeout := e.effectiveTimeout()
+	if dl, ok := ctx.Deadline(); ok {
+		remain := time.Until(dl)
+		if remain <= 0 {
+			return executionContextError(context.DeadlineExceeded)
+		}
+		if remain < timeout {
+			timeout = remain
+		}
+	}
 	stack := e.MaxCallStack
 	if stack <= 0 {
 		stack = defaultMaxCallStack
@@ -180,12 +210,6 @@ func (e *Engine) Execute(ctx context.Context, source []byte, host runtime.HostBr
 		_ = vm.Set(name, goja.Undefined())
 	}
 
-	if dl, ok := ctx.Deadline(); ok {
-		if remain := time.Until(dl); remain > 0 && remain < timeout {
-			timeout = remain
-		}
-	}
-
 	var timer *time.Timer
 	if timeout > 0 {
 		timer = time.AfterFunc(timeout, func() {
@@ -206,14 +230,12 @@ func (e *Engine) Execute(ctx context.Context, source []byte, host runtime.HostBr
 
 	// regexp2 在正则编译期（RunString 内）读取包级 DefaultMatchTimeout，正
 	// 则回溯本身跑在原生代码里、vm.Interrupt 无法打断。串行化执行并在本次
-	// 执行期间把 deadline 设进去，正则超时才能跟随每次执行，而不是共享一个
-	// 全局默认值。defer 保证 panic/提前返回都会恢复并释放锁。
-	execMu.Lock()
+	// 执行期间把剩余 deadline 设进去，正则超时才能跟随每次执行，而不是共享
+	// 一个全局默认值。defer 保证 panic/提前返回都会恢复。
 	prevRegexpTimeout := regexp2.DefaultMatchTimeout
 	regexp2.DefaultMatchTimeout = timeout
 	defer func() {
 		regexp2.DefaultMatchTimeout = prevRegexpTimeout
-		execMu.Unlock()
 	}()
 
 	_, runErr := vm.RunString(string(source))
@@ -224,6 +246,13 @@ func (e *Engine) Execute(ctx context.Context, source []byte, host runtime.HostBr
 		return fmt.Errorf("%w: %v", runtime.ErrEngineFailure, runErr)
 	}
 	return nil
+}
+
+func executionContextError(err error) error {
+	if err == nil {
+		err = context.DeadlineExceeded
+	}
+	return fmt.Errorf("%w: %w", runtime.ErrEngineFailure, err)
 }
 
 func jsArgsToValues(args []goja.Value) ([]runtime.Value, error) {
