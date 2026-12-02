@@ -98,22 +98,18 @@ func TestLoadPropagatesKeyError(t *testing.T) {
 	}
 }
 
-func TestLoadSkipsWhenADisabled(t *testing.T) {
+func TestLoadRejectsWhenADisabled(t *testing.T) {
 	l := NewLoader(LoaderConfig{Options: Options{EnableA: false}})
-	plain, err := l.Load(context.Background(), Payload{Cipher: []byte("raw")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(plain, []byte("raw")) {
-		t.Fatalf("unexpected: %q", plain)
+	if _, err := l.Load(context.Background(), Payload{Cipher: []byte("raw")}); !errors.Is(err, ErrProtectionDisabled) {
+		t.Fatalf("expected ErrProtectionDisabled, got %v", err)
 	}
 }
 
-func TestRunSkipsWhenBDisabled(t *testing.T) {
+func TestRunRejectsWhenBDisabled(t *testing.T) {
 	vm := &fakeVM{}
 	l := NewLoader(LoaderConfig{VM: vm, Options: Options{EnableB: false}})
-	if err := l.Run(context.Background(), []byte("x"), nil); err != nil {
-		t.Fatal(err)
+	if err := l.Run(context.Background(), []byte("x"), nil); !errors.Is(err, ErrProtectionDisabled) {
+		t.Fatalf("expected ErrProtectionDisabled, got %v", err)
 	}
 	if vm.ran {
 		t.Fatal("VM must not run when B disabled")
@@ -187,7 +183,7 @@ func TestValueConstructors(t *testing.T) {
 
 func TestDefaultOptions(t *testing.T) {
 	o := DefaultOptions()
-	if !o.EnableA || !o.EnableB || !o.Strict {
+	if !o.EnableA || !o.EnableB {
 		t.Fatalf("unexpected defaults: %+v", o)
 	}
 	if o.VMLevel < 1 || o.VMLevel > 3 {

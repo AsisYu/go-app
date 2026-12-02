@@ -4,47 +4,83 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"encoding/base64"
+	"crypto/sha256"
 	"errors"
 	"testing"
 	"time"
 
+	envelopev2 "github.com/AsisYu/go-app/pkg/envelope/v2"
 	"github.com/AsisYu/go-app/pkg/runtime"
 	runtimejs "github.com/AsisYu/go-app/pkg/runtime/js"
-	protoa "github.com/AsisYu/go-app/pkg/protect/a"
 )
 
-// build 组装一套完整的下发 + 加载配置。
-func build(t *testing.T, script []byte) (runtime.Config, ed25519.PublicKey, []byte, runtime.SignedPayload) {
+type testEnvelope struct {
+	blob []byte
+	pub  ed25519.PublicKey
+	key  []byte
+}
+
+func buildEnvelope(t *testing.T, script []byte, mutate func(*envelopev2.Context)) testEnvelope {
 	t.Helper()
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	master := make([]byte, 32)
-	rand.Read(master)
+	key := make([]byte, envelopev2.KeyLen)
+	rand.Read(key)
 
-	packed, err := protoa.New().PackWith(master, script, "feature/test", nil)
+	sealer, err := envelopev2.NewSealer(priv, key)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig := ed25519.Sign(priv, packed.Cipher)
-	body := runtime.SignedPayload{
-		Payload:   base64.RawURLEncoding.EncodeToString(packed.Cipher),
-		Signature: base64.RawURLEncoding.EncodeToString(sig),
-		KeyRef:    packed.KeyRef,
-		NotAfter:  time.Now().Add(10 * time.Minute).Unix(),
-		SessionID: "sess_test",
+	sealer = sealer.WithNonceStore(newMemNonceStore())
+
+	capsDigest := sha256.Sum256([]byte("dig\x00scan\x00chat"))
+	now := time.Now()
+	ctx := envelopev2.Context{
+		SigningKID:   pub,
+		KeyKID:       []byte("feature-test-v1"),
+		KeyEpoch:     1,
+		BuildID:      "build-test",
+		ServerID:     "server-demo",
+		ComponentID:  "featuretest",
+		ArtifactID:   "script.js",
+		SessionID:    "sess_test",
+		DeviceIDHash: []byte("device-test"),
+		IssuedAt:     uint64(now.Unix()),
+		NotAfter:     uint64(now.Add(10 * time.Minute).Unix()),
+		Seq:          1,
+		PayloadKind:  "script",
+		EngineID:     "goja/es",
+		VMOpcodes:    1,
+		CapsDigest:   capsDigest[:],
 	}
+	if mutate != nil {
+		mutate(&ctx)
+	}
+	blob, err := sealer.Seal(context.Background(), script, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testEnvelope{blob: blob, pub: pub, key: key}
+}
+
+func newLoader(t *testing.T) (*runtime.Loader, *featureHost) {
+	t.Helper()
 	host := newFeatureHost()
-	cfg := runtime.Config{
-		Engine:   runtimejs.New(),
-		Fetcher:  &staticFetcher{payload: body, key: master},
-		Verifier: &ed25519Verifier{pub: pub},
-		Host:     host,
-		Strict:   true,
-	}
-	return cfg, pub, master, body
+	loader := runtime.New(runtime.Config{Engine: runtimejs.New(), Host: host})
+	return loader, host
+}
+
+func verify(t *testing.T, env testEnvelope, key []byte, replay *memReplay) (envelopev2.VerifiedPayload, error) {
+	t.Helper()
+	resolver := &staticResolver{key: key}
+	verifier := envelopev2.NewVerifier(envelopev2.TrustBundle{
+		VerifyKeys: map[string]ed25519.PublicKey{string(env.pub): env.pub},
+		Resolver:   resolver,
+		Replay:     replay,
+	})
+	return verifier.VerifyAndOpen(context.Background(), env.blob)
 }
 
 func TestFullChain(t *testing.T) {
@@ -52,12 +88,15 @@ func TestFullChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg, _, _, _ := build(t, script)
-	l := runtime.New(cfg)
-	if err := l.Boot(context.Background(), runtime.FetchRequest{DeviceID: "d"}); err != nil {
+	env := buildEnvelope(t, script, nil)
+	vp, err := verify(t, env, env.key, newMemReplay())
+	if err != nil {
+		t.Fatalf("envelope 应通过: %v", err)
+	}
+	loader, host := newLoader(t)
+	if err := loader.Execute(context.Background(), vp); err != nil {
 		t.Fatalf("全链路应通过: %v", err)
 	}
-	host := cfg.Host.(*featureHost)
 	if host.total == 0 {
 		t.Fatal("宿主应被调用")
 	}
@@ -66,68 +105,58 @@ func TestFullChain(t *testing.T) {
 	}
 }
 
-func TestTamperedCipherRejected(t *testing.T) {
+func TestTamperedEnvelopeRejected(t *testing.T) {
 	script, _ := osReadFile("script.js")
-	cfg, _, _, body := build(t, script)
-
-	// 篡改密文的一个字节
-	raw, _ := base64.RawURLEncoding.DecodeString(body.Payload)
+	env := buildEnvelope(t, script, nil)
+	raw := append([]byte(nil), env.blob...)
 	raw[len(raw)/2] ^= 0xFF
-	body.Payload = base64.RawURLEncoding.EncodeToString(raw)
-	cfg.Fetcher = &staticFetcher{payload: body, key: cfg.Fetcher.(*staticFetcher).key}
-
-	l := runtime.New(cfg)
-	err := l.Boot(context.Background(), runtime.FetchRequest{})
-	if !errors.Is(err, runtime.ErrSignature) && !errors.Is(err, runtime.ErrDecrypt) {
-		t.Fatalf("篡改密文必须被拒，实际: %v", err)
+	env.blob = raw
+	if _, err := verify(t, env, env.key, newMemReplay()); err == nil {
+		t.Fatal("篡改 envelope 必须被拒")
 	}
 }
 
 func TestWrongKeyRejected(t *testing.T) {
 	script, _ := osReadFile("script.js")
-	cfg, _, _, _ := build(t, script)
-
-	wrong := make([]byte, 32)
+	env := buildEnvelope(t, script, nil)
+	wrong := make([]byte, envelopev2.KeyLen)
 	rand.Read(wrong)
-	cfg.Fetcher = &staticFetcher{
-		payload: cfg.Fetcher.(*staticFetcher).payload,
-		key:     wrong,
-	}
-
-	l := runtime.New(cfg)
-	if err := l.Boot(context.Background(), runtime.FetchRequest{}); !errors.Is(err, runtime.ErrDecrypt) {
-		t.Fatalf("错误密钥必须被拒，实际: %v", err)
+	if _, err := verify(t, env, wrong, newMemReplay()); !errors.Is(err, envelopev2.ErrAEAD) {
+		t.Fatalf("错误密钥应返回 ErrAEAD，实际: %v", err)
 	}
 }
 
-func TestExpiredPayloadRejected(t *testing.T) {
+func TestExpiredEnvelopeRejected(t *testing.T) {
 	script, _ := osReadFile("script.js")
-	cfg, _, _, body := build(t, script)
-
-	body.NotAfter = time.Now().Add(-time.Hour).Unix()
-	cfg.Fetcher = &staticFetcher{payload: body, key: cfg.Fetcher.(*staticFetcher).key}
-
-	l := runtime.New(cfg)
-	if err := l.Boot(context.Background(), runtime.FetchRequest{}); !errors.Is(err, runtime.ErrDenied) {
-		t.Fatalf("过期载荷必须被拒，实际: %v", err)
+	env := buildEnvelope(t, script, func(c *envelopev2.Context) {
+		c.IssuedAt = uint64(time.Now().Add(-2 * time.Hour).Unix())
+		c.NotAfter = uint64(time.Now().Add(-time.Hour).Unix())
+	})
+	if _, err := verify(t, env, env.key, newMemReplay()); !errors.Is(err, envelopev2.ErrStale) {
+		t.Fatalf("过期 envelope 应返回 ErrStale，实际: %v", err)
 	}
 }
 
 func TestScriptErrorPropagates(t *testing.T) {
-	// 脚本语法错误：引擎应报错，且包装成 ErrEngineFailure
-	cfg, _, _, _ := build(t, []byte(`this is not valid javascript {{{`))
-	l := runtime.New(cfg)
-	err := l.Boot(context.Background(), runtime.FetchRequest{})
-	if !errors.Is(err, runtime.ErrEngineFailure) {
+	env := buildEnvelope(t, []byte(`this is not valid javascript {{{`), nil)
+	vp, err := verify(t, env, env.key, newMemReplay())
+	if err != nil {
+		t.Fatal(err)
+	}
+	loader, _ := newLoader(t)
+	if err := loader.Execute(context.Background(), vp); !errors.Is(err, runtime.ErrEngineFailure) {
 		t.Fatalf("脚本错误应包装为 ErrEngineFailure，实际: %v", err)
 	}
 }
 
 func TestHostUnknownFunctionFails(t *testing.T) {
-	cfg, _, _, _ := build(t, []byte(`hostCall("no_such_function", 1);`))
-	l := runtime.New(cfg)
-	err := l.Boot(context.Background(), runtime.FetchRequest{})
-	if err == nil {
+	env := buildEnvelope(t, []byte(`hostCall("no_such_function", 1);`), nil)
+	vp, err := verify(t, env, env.key, newMemReplay())
+	if err != nil {
+		t.Fatal(err)
+	}
+	loader, _ := newLoader(t)
+	if err := loader.Execute(context.Background(), vp); err == nil {
 		t.Fatal("调用未注册的宿主函数应失败")
 	}
 }

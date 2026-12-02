@@ -3,14 +3,12 @@ package runtime
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"errors"
 	"testing"
 	"time"
-)
 
-// ── 测试替身 ──
+	envelopev2 "github.com/AsisYu/go-app/pkg/envelope/v2"
+)
 
 type fakeEngine struct {
 	ran    bool
@@ -25,189 +23,140 @@ func (e *fakeEngine) Execute(ctx context.Context, src []byte, h HostBridge) erro
 	return e.err
 }
 
-type fakeFetcher struct {
-	payload SignedPayload
-	key     []byte
-	err     error
-	keyErr  error
-}
-
-func (f *fakeFetcher) Name() string { return "fake-fetch" }
-func (f *fakeFetcher) Fetch(ctx context.Context, r FetchRequest) (SignedPayload, error) {
-	return f.payload, f.err
-}
-func (f *fakeFetcher) Key(ctx context.Context, p SignedPayload) ([]byte, error) {
-	return f.key, f.keyErr
-}
-
-type fakeVerifier struct{ fail bool }
-
-func (v *fakeVerifier) Name() string { return "fake-verify" }
-func (v *fakeVerifier) Verify(payload, sig []byte) error {
-	if v.fail {
-		return ErrSignature
-	}
-	return nil
-}
-
 type fakeHost struct {
 	logs []string
 }
 
-func (h *fakeHost) Call(name string, args []any) (any, error) { return nil, nil }
-func (h *fakeHost) Log(level, msg string)                   { h.logs = append(h.logs, msg) }
-func (h *fakeHost) Now() time.Time                          { return time.Unix(0, 0) }
+func (h *fakeHost) Call(name string, args []Value) (Value, error) { return Null(), nil }
+func (h *fakeHost) Log(level, msg string)                         { h.logs = append(h.logs, msg) }
+func (h *fakeHost) Now() time.Time                                { return time.Unix(0, 0) }
 
-// ── 测试 ──
-
-func TestValidateRequiresAll(t *testing.T) {
-	cases := []struct {
-		name string
-		cfg  Config
-		want error
-	}{
-		{"no engine", Config{}, ErrNoEngine},
-		{"no fetcher", Config{Engine: &fakeEngine{}}, ErrNoFetcher},
-		{"no verifier", Config{Engine: &fakeEngine{}, Fetcher: &fakeFetcher{}}, ErrNoVerifier},
+func verified(kind string, plain []byte) envelopev2.VerifiedPayload {
+	return envelopev2.VerifiedPayload{
+		Plaintext: append([]byte(nil), plain...),
+		Header:    envelopev2.Context{PayloadKind: kind},
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			l := New(c.cfg)
-			if err := l.Boot(context.Background(), FetchRequest{}); !errors.Is(err, c.want) {
-				t.Fatalf("want %v, got %v", c.want, err)
+}
+
+func TestExecuteRequiresEngineAndHost(t *testing.T) {
+	if err := New(Config{}).Execute(context.Background(), verified("script", []byte("x"))); !errors.Is(err, ErrNoEngine) {
+		t.Fatalf("want ErrNoEngine, got %v", err)
+	}
+	if err := New(Config{Engine: &fakeEngine{}}).Execute(context.Background(), verified("script", []byte("x"))); !errors.Is(err, ErrNoHost) {
+		t.Fatalf("want ErrNoHost, got %v", err)
+	}
+}
+
+func TestExecuteRunsScriptAndWipesPlaintext(t *testing.T) {
+	eng := &fakeEngine{}
+	host := &fakeHost{}
+	l := New(Config{Engine: eng, Host: host})
+	src := []byte("hello script")
+	p := verified("script", src)
+	if err := l.Execute(context.Background(), p); err != nil {
+		t.Fatal(err)
+	}
+	if !eng.ran {
+		t.Fatal("engine should run")
+	}
+	if !bytes.Equal(eng.source, []byte("hello script")) {
+		t.Fatalf("engine got %q", eng.source)
+	}
+	for _, b := range p.Plaintext {
+		if b != 0 {
+			t.Fatal("plaintext must be wiped after Execute")
+		}
+	}
+}
+
+func TestConfigRulesDoNotRunEngine(t *testing.T) {
+	for _, kind := range []string{"config", "rules"} {
+		t.Run(kind, func(t *testing.T) {
+			eng := &fakeEngine{}
+			host := &fakeHost{}
+			l := New(Config{Engine: eng, Host: host})
+			p := verified(kind, []byte(`{"k":"v"}`))
+			if err := l.Execute(context.Background(), p); err != nil {
+				t.Fatalf("valid %s payload should parse: %v", kind, err)
+			}
+			if eng.ran {
+				t.Fatalf("%s payload must not enter engine", kind)
 			}
 		})
 	}
 }
 
-func TestSignatureCheckedBeforeDecrypt(t *testing.T) {
+func TestConfigInvalidJSONRejected(t *testing.T) {
 	eng := &fakeEngine{}
-	// Key 故意返回错误：若实现先解密，会返回 keyErr 而非 ErrSignature
-	f := &fakeFetcher{
-		payload: SignedPayload{
-			Payload:   "AAAA",
-			Signature: make64(),
-		},
-		keyErr: errors.New("should not be reached"),
-	}
-	l := New(Config{
-		Engine:   eng,
-		Fetcher:  f,
-		Verifier: &fakeVerifier{fail: true},
-		Host:     &fakeHost{},
-	})
-	err := l.Boot(context.Background(), FetchRequest{})
-	if !errors.Is(err, ErrSignature) {
-		t.Fatalf("want ErrSignature, got %v", err)
+	host := &fakeHost{}
+	l := New(Config{Engine: eng, Host: host})
+	if err := l.Execute(context.Background(), verified("config", []byte("not json"))); err == nil {
+		t.Fatal("invalid config should be rejected")
 	}
 	if eng.ran {
-		t.Fatal("engine must not run when signature fails")
+		t.Fatal("engine must not run for invalid config")
 	}
 }
 
-func TestExpiredPayloadRejected(t *testing.T) {
-	l := New(Config{
-		Engine:   &fakeEngine{},
-		Fetcher:  &fakeFetcher{payload: SignedPayload{NotAfter: time.Now().Add(-time.Hour).Unix()}},
-		Verifier: &fakeVerifier{},
-		Host:     &fakeHost{},
-	})
-	if err := l.Boot(context.Background(), FetchRequest{}); !errors.Is(err, ErrDenied) {
-		t.Fatalf("want ErrDenied, got %v", err)
+func TestUnknownPayloadKindRejected(t *testing.T) {
+	eng := &fakeEngine{}
+	l := New(Config{Engine: eng, Host: &fakeHost{}})
+	if err := l.Execute(context.Background(), verified("wasm", []byte("x"))); !errors.Is(err, ErrPayloadKind) {
+		t.Fatalf("want ErrPayloadKind, got %v", err)
+	}
+	if eng.ran {
+		t.Fatal("engine must not run for unknown kind")
 	}
 }
 
-func TestBadSignatureLength(t *testing.T) {
-	l := New(Config{
-		Engine: &fakeEngine{},
-		Fetcher: &fakeFetcher{payload: SignedPayload{
-			Payload:   "AAAA",
-			Signature: "AAAA", // 太短
-		}},
-		Verifier: &fakeVerifier{},
-		Host:     &fakeHost{},
-	})
-	if err := l.Boot(context.Background(), FetchRequest{}); !errors.Is(err, ErrSignature) {
-		t.Fatalf("want ErrSignature, got %v", err)
+func TestSourceTooLargeRejected(t *testing.T) {
+	eng := &fakeEngine{}
+	l := New(Config{Engine: eng, Host: &fakeHost{}})
+	if err := l.Execute(context.Background(), verified("script", make([]byte, MaxSourceBytes+1))); !errors.Is(err, ErrSourceTooLarge) {
+		t.Fatalf("want ErrSourceTooLarge, got %v", err)
+	}
+	if eng.ran {
+		t.Fatal("engine must not run for oversized source")
 	}
 }
 
-func TestEngineErrorWrapped(t *testing.T) {
-	eng := &fakeEngine{err: errors.New("script blew up")}
-	host := &fakeHost{}
-	l := New(Config{Engine: eng, Host: host})
-
-	err := l.Run(context.Background(), []byte("code"), host)
-	if !errors.Is(err, ErrEngineFailure) {
+func TestEngineFailureWrapped(t *testing.T) {
+	eng := &fakeEngine{err: errors.New("boom")}
+	l := New(Config{Engine: eng, Host: &fakeHost{}})
+	if err := l.Execute(context.Background(), verified("script", []byte("x"))); !errors.Is(err, ErrEngineFailure) {
 		t.Fatalf("want ErrEngineFailure, got %v", err)
 	}
-	if !eng.ran {
-		t.Fatal("engine should have been invoked")
+}
+
+func TestBridgeDefaultDeny(t *testing.T) {
+	b := NewBridge(nil, nil)
+	if _, err := b.Call("any", nil); !errors.Is(err, ErrUnknownCapability) {
+		t.Fatalf("want ErrUnknownCapability, got %v", err)
 	}
 }
 
-func TestRunPassesSourceToEngine(t *testing.T) {
-	eng := &fakeEngine{}
-	host := &fakeHost{}
-	l := New(Config{Engine: eng, Host: host})
-	src := []byte("my source code")
-	if err := l.Run(context.Background(), src, host); err != nil {
+func TestBridgeTypedWhitelistAndBounds(t *testing.T) {
+	b := NewBridge(nil, nil)
+	called := false
+	b.Register("ok", func(args []Value) (Value, error) {
+		called = true
+		return String("fine"), nil
+	})
+	if _, err := b.Call("ok", []Value{String("x")}); err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(eng.source, src) {
-		t.Fatalf("engine got %q", eng.source)
+	if !called {
+		t.Fatal("capability should be called")
 	}
-}
+	if _, err := b.Call("missing", nil); !errors.Is(err, ErrUnknownCapability) {
+		t.Fatalf("want ErrUnknownCapability, got %v", err)
+	}
 
-func TestRunRequiresEngine(t *testing.T) {
-	if err := New(Config{}).Run(context.Background(), nil, nil); !errors.Is(err, ErrNoEngine) {
-		t.Fatalf("want ErrNoEngine, got %v", err)
+	tooMany := make([]Value, MaxHostArgs+1)
+	if _, err := b.Call("ok", tooMany); !errors.Is(err, ErrHostArgLimit) {
+		t.Fatalf("want ErrHostArgLimit, got %v", err)
 	}
-}
-
-func make64() string {
-	b := make([]byte, 64)
-	rand.Read(b)
-	return b64(b)
-}
-
-func b64(b []byte) string {
-	const table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
-	var sb bytes.Buffer
-	for i := 0; i < len(b); i += 3 {
-		var n uint32
-		rem := len(b) - i
-		n |= uint32(b[i]) << 16
-		if rem > 1 {
-			n |= uint32(b[i+1]) << 8
-		}
-		if rem > 2 {
-			n |= uint32(b[i+2])
-		}
-		sb.WriteByte(table[(n>>18)&0x3F])
-		sb.WriteByte(table[(n>>12)&0x3F])
-		if rem > 1 {
-			sb.WriteByte(table[(n>>6)&0x3F])
-		}
-		if rem > 2 {
-			sb.WriteByte(table[n&0x3F])
-		}
-	}
-	return sb.String()
-}
-
-func TestEd25519RoundTripWithRealKey(t *testing.T) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	msg := []byte("payload bytes")
-	sig := ed25519.Sign(priv, msg)
-	if !ed25519.Verify(pub, msg, sig) {
-		t.Fatal("signature should verify")
-	}
-	msg[0] ^= 0xFF
-	if ed25519.Verify(pub, msg, sig) {
-		t.Fatal("tampered message must not verify")
+	if _, err := b.Call("ok", []Value{{Kind: 99}}); !errors.Is(err, ErrHostArgType) {
+		t.Fatalf("want ErrHostArgType, got %v", err)
 	}
 }
