@@ -11,10 +11,11 @@ import (
 // SigningStore is a thread-safe store of Ed25519 signing keys.  It owns only
 // signing root material; encryption epoch keys live in EncryptionStore.
 type SigningStore struct {
-	mu        sync.RWMutex
-	entries   map[string]*SigningEntry
-	preferred string
-	audit     *AuditLog
+	mu            sync.RWMutex
+	entries       map[string]*SigningEntry
+	preferred     string
+	audit         *AuditLog
+	allowUnrevoke bool
 }
 
 // NewSigningStore returns an empty signing store.
@@ -24,8 +25,9 @@ func NewSigningStore(opts ...Option) *SigningStore {
 		o(&cfg)
 	}
 	return &SigningStore{
-		entries: make(map[string]*SigningEntry),
-		audit:   cfg.audit,
+		entries:       make(map[string]*SigningEntry),
+		audit:         cfg.audit,
+		allowUnrevoke: cfg.allowUnrevoke,
 	}
 }
 
@@ -206,9 +208,9 @@ func (s *SigningStore) Rotate(newKID string) (*SigningEntry, error) {
 	return cloneSigningEntry(next), nil
 }
 
-// SetState changes the lifecycle state of a signing kid.  After the change the
-// preferred kid is recomputed so a revoked preferred kid cannot leave Active
-// and Rotate without a key to seal with.
+// SetState changes the lifecycle state of a signing kid.  Revocation is
+// one-way: a revoked kid cannot be moved back to active through this method.
+// Recovery is a separate, audited Unrevoke that is disabled by default.
 func (s *SigningStore) SetState(kid string, st SigningState) error {
 	if err := validateKID(kid); err != nil {
 		return err
@@ -224,18 +226,19 @@ func (s *SigningStore) SetState(kid string, st SigningState) error {
 	if !ok {
 		return ErrNoSuchKey
 	}
-	e.State = st
-	switch st {
-	case SigningRevoked:
-		if e.RevokedAt.IsZero() {
-			e.RevokedAt = time.Now()
-		}
-	case SigningActive:
-		// A reactivated kid is no longer revoked, so its revoked timestamp
-		// must not linger in List output.
-		e.RevokedAt = time.Time{}
+	if e.State == SigningRevoked && st != SigningRevoked {
+		return ErrRevokedTerminal
 	}
-	s.recomputePreferredLocked()
+	e.State = st
+	if st == SigningRevoked && e.RevokedAt.IsZero() {
+		e.RevokedAt = time.Now()
+	}
+	// Preserve the operator's SetPreferred choice: only recompute when the
+	// preferred kid itself just stopped being active.  Revoking another kid
+	// must not silently reset the preferred pointer.
+	if s.preferred == kid && e.State != SigningActive {
+		s.recomputePreferredLocked()
+	}
 	if s.audit != nil && st == SigningRevoked {
 		s.audit.Record(AuditEvent{Kind: AuditRevoke, KID: kid})
 	}
@@ -245,6 +248,41 @@ func (s *SigningStore) SetState(kid string, st SigningState) error {
 // Revoke immediately revokes a signing kid.
 func (s *SigningStore) Revoke(kid string) error {
 	return s.SetState(kid, SigningRevoked)
+}
+
+// Unrevoke restores a revoked signing kid to active.  It is the explicit,
+// audited escape hatch for one-way revocation, and it is disabled unless the
+// store was constructed with WithUnrevoke.
+func (s *SigningStore) Unrevoke(kid string) error {
+	if err := validateKID(kid); err != nil {
+		return err
+	}
+	if !s.allowUnrevoke {
+		return ErrUnrevokeDisabled
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	e, ok := s.entries[kid]
+	if !ok {
+		return ErrNoSuchKey
+	}
+	if e.State != SigningRevoked {
+		return nil
+	}
+	e.State = SigningActive
+	e.RevokedAt = time.Time{}
+	// If the store was left without a preferred kid (the revoked kid was the
+	// only one), point preferred back at the recovered kid.  When another
+	// active preferred already exists, leave the operator's choice untouched.
+	if s.preferred == "" {
+		s.preferred = kid
+	}
+	if s.audit != nil {
+		s.audit.Record(AuditEvent{Kind: AuditUnrevoke, KID: kid})
+	}
+	return nil
 }
 
 // SetPreferred marks an active signing kid as the one Active and Rotate use.

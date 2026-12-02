@@ -918,3 +918,177 @@ func TestAuditLogNilReceiver(t *testing.T) {
 		t.Fatalf("nil Snapshot = %v, want nil", got)
 	}
 }
+
+func TestSigningRevokeIsTerminal(t *testing.T) {
+	ks := NewSigningStore()
+	if _, err := ks.Generate("signing-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Revoke("signing-1"); err != nil {
+		t.Fatal(err)
+	}
+	// A revoked kid must never be revived through SetState.
+	if err := ks.SetState("signing-1", SigningActive); !errors.Is(err, ErrRevokedTerminal) {
+		t.Fatalf("revoked kid must not return to active via SetState, got %v", err)
+	}
+	if _, err := ks.Active(); !errors.Is(err, ErrNoActiveKey) {
+		t.Fatalf("revoked kid must remain revoked, Active = %v", err)
+	}
+}
+
+func TestSigningUnrevokeDisabledByDefault(t *testing.T) {
+	ks := NewSigningStore()
+	if _, err := ks.Generate("signing-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Revoke("signing-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Unrevoke("signing-1"); !errors.Is(err, ErrUnrevokeDisabled) {
+		t.Fatalf("Unrevoke must be disabled by default, got %v", err)
+	}
+	if st, _ := ks.State("signing-1"); st != SigningRevoked {
+		t.Fatalf("state = %v, want revoked after disabled Unrevoke", st)
+	}
+}
+
+func TestSigningUnrevokeEnabledAndAudited(t *testing.T) {
+	audit := NewAuditLog()
+	ks := NewSigningStore(WithAuditLog(audit), WithUnrevoke())
+	if _, err := ks.Generate("signing-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Revoke("signing-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Unrevoke("signing-1"); err != nil {
+		t.Fatal(err)
+	}
+	active, err := ks.Active()
+	if err != nil || active.KID != "signing-1" {
+		t.Fatalf("active = %+v, %v; want signing-1", active, err)
+	}
+
+	events := audit.Snapshot()
+	if len(events) != 3 {
+		t.Fatalf("events = %d, want 3 (generate/revoke/unrevoke)", len(events))
+	}
+	if events[2].Kind != AuditUnrevoke {
+		t.Fatalf("third event kind = %v, want unrevoke", events[2].Kind)
+	}
+}
+
+func TestEncryptionRevokeIsTerminal(t *testing.T) {
+	ks := NewEncryptionStore()
+	now := time.Now()
+	if _, err := ks.Generate("kid-a", 1, now, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Revoke("kid-a", 1); err != nil {
+		t.Fatal(err)
+	}
+	// A revoked epoch must never be revived through SetState.
+	if err := ks.SetState("kid-a", 1, EncryptionActive); !errors.Is(err, ErrRevokedTerminal) {
+		t.Fatalf("revoked epoch must not return to active via SetState, got %v", err)
+	}
+	if err := ks.SetState("kid-a", 1, EncryptionDecryptOnly); !errors.Is(err, ErrRevokedTerminal) {
+		t.Fatalf("revoked epoch must not return to decrypt-only via SetState, got %v", err)
+	}
+	if _, err := ks.Open("kid-a", 1, now); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("revoked epoch must stay revoked, Open = %v", err)
+	}
+}
+
+func TestEncryptionUnrevokeDisabledByDefault(t *testing.T) {
+	ks := NewEncryptionStore()
+	now := time.Now()
+	if _, err := ks.Generate("kid-a", 1, now, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Revoke("kid-a", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Unrevoke("kid-a", 1); !errors.Is(err, ErrUnrevokeDisabled) {
+		t.Fatalf("Unrevoke must be disabled by default, got %v", err)
+	}
+	if _, err := ks.Open("kid-a", 1, now); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("epoch must stay revoked after disabled Unrevoke, got %v", err)
+	}
+}
+
+func TestEncryptionUnrevokeRestoresPreviousState(t *testing.T) {
+	ks := NewEncryptionStore(WithUnrevoke())
+	now := time.Now()
+	if _, err := ks.Generate("kid-a", 1, now, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ks.Rotate("kid-a", now, 0); err != nil {
+		t.Fatal(err)
+	}
+	// epoch 1 is now decrypt-only; revoke it, then unrevoke it back to
+	// decrypt-only (never promote a former decrypt-only epoch to sealing).
+	if err := ks.Revoke("kid-a", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Unrevoke("kid-a", 1); err != nil {
+		t.Fatal(err)
+	}
+	st, err := ks.State("kid-a", 1, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st != EncryptionDecryptOnly {
+		t.Fatalf("unrevoked epoch state = %v, want decrypt-only (its pre-revocation state)", st)
+	}
+	// The active sealing epoch must still be epoch 2, not the unrevoked 1.
+	active, err := ks.Active("kid-a", now)
+	if err != nil || active.Epoch != 2 {
+		t.Fatalf("active = %+v, %v; want epoch 2", active, err)
+	}
+}
+
+func TestEncryptionUnrevokeActiveKey(t *testing.T) {
+	ks := NewEncryptionStore(WithUnrevoke())
+	now := time.Now()
+	if _, err := ks.Generate("kid-a", 1, now, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Revoke("kid-a", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Unrevoke("kid-a", 1); err != nil {
+		t.Fatal(err)
+	}
+	st, err := ks.State("kid-a", 1, now)
+	if err != nil || st != EncryptionActive {
+		t.Fatalf("state = %v, %v; want active", st, err)
+	}
+}
+
+func TestSigningSetStatePreservesSetPreferred(t *testing.T) {
+	ks := NewSigningStore()
+	if _, err := ks.Generate("signing-b"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ks.Generate("signing-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ks.Generate("signing-c"); err != nil {
+		t.Fatal(err)
+	}
+	// The operator explicitly prefers c even though it is not the smallest.
+	if err := ks.SetPreferred("signing-c"); err != nil {
+		t.Fatal(err)
+	}
+	// Revoking an unrelated kid must not reset the operator's choice.
+	if err := ks.Revoke("signing-a"); err != nil {
+		t.Fatal(err)
+	}
+	active, err := ks.Active()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active.KID != "signing-c" {
+		t.Fatalf("active = %s, want signing-c (SetPreferred must be preserved)", active.KID)
+	}
+}

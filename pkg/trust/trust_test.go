@@ -187,6 +187,33 @@ func TestEncryptionTrustUnknownEpoch(t *testing.T) {
 	}
 }
 
+func TestEncryptionTrustMapsNotYetValid(t *testing.T) {
+	ks := keystore.NewEncryptionStore()
+	future := time.Now().Add(time.Hour)
+	if _, err := ks.Generate("kid-a", 1, future, 0); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := NewEncryptionTrust(ks, []string{"kid-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Before NotBefore, both State and Resolve must surface the trust-level
+	// error rather than leaking the keystore internal error.
+	if _, err := tr.State(context.Background(), []byte("kid-a"), 1); !errors.Is(err, ErrNotYetValid) {
+		t.Fatalf("State before NotBefore = %v, want ErrNotYetValid", err)
+	}
+	if _, err := tr.Resolve(context.Background(), []byte("kid-a"), 1); !errors.Is(err, ErrNotYetValid) {
+		t.Fatalf("Resolve before NotBefore = %v, want ErrNotYetValid", err)
+	}
+
+	// At NotBefore the epoch becomes resolvable.
+	tr.WithClock(func() time.Time { return future })
+	if _, err := tr.Resolve(context.Background(), []byte("kid-a"), 1); err != nil {
+		t.Fatalf("Resolve at NotBefore failed: %v", err)
+	}
+}
+
 // ---- integration with envelope v2 ----
 
 type trustReplay struct {
@@ -217,6 +244,10 @@ func (r *trustReplay) Reserve(ctx context.Context, id envelopev2.ReplayIdentity,
 }
 
 func (r *trustReplay) Rollback(ctx context.Context, res envelopev2.ReplayReservation) error {
+	return nil
+}
+
+func (r *trustReplay) Commit(ctx context.Context, res envelopev2.ReplayReservation) error {
 	return nil
 }
 

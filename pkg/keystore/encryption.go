@@ -17,10 +17,11 @@ type encryptionID struct {
 // EncryptionStore is a thread-safe store of encryption epoch keys.  It owns
 // only the encryption root material; signing keys live in SigningStore.
 type EncryptionStore struct {
-	mu        sync.RWMutex
-	entries   map[encryptionID]*EncryptionEntry
-	preferred map[string]uint64 // kid -> preferred (active) epoch
-	audit     *AuditLog
+	mu            sync.RWMutex
+	entries       map[encryptionID]*EncryptionEntry
+	preferred     map[string]uint64 // kid -> preferred (active) epoch
+	audit         *AuditLog
+	allowUnrevoke bool
 }
 
 // NewEncryptionStore returns an empty encryption store.
@@ -30,9 +31,10 @@ func NewEncryptionStore(opts ...Option) *EncryptionStore {
 		o(&cfg)
 	}
 	return &EncryptionStore{
-		entries:   make(map[encryptionID]*EncryptionEntry),
-		preferred: make(map[string]uint64),
-		audit:     cfg.audit,
+		entries:       make(map[encryptionID]*EncryptionEntry),
+		preferred:     make(map[string]uint64),
+		audit:         cfg.audit,
+		allowUnrevoke: cfg.allowUnrevoke,
 	}
 }
 
@@ -263,9 +265,11 @@ func (s *EncryptionStore) Rotate(kid string, now time.Time, ttl time.Duration) (
 	return cloneEncryptionEntry(next), nil
 }
 
-// SetState changes the lifecycle state of an epoch.  After the change the
-// preferred epoch for the kid is recomputed, so revoking the active epoch
-// cannot leave the store without a sealable key.
+// SetState changes the lifecycle state of an epoch.  Revocation is one-way:
+// a revoked epoch cannot be moved back to active or decrypt-only through this
+// method.  Recovery is a separate, audited Unrevoke that is disabled by
+// default.  After the change the preferred epoch for the kid is recomputed,
+// so revoking the active epoch cannot leave the store without a sealable key.
 func (s *EncryptionStore) SetState(kid string, epoch uint64, st EncryptionState) error {
 	if err := validateKID(kid); err != nil {
 		return err
@@ -281,16 +285,20 @@ func (s *EncryptionStore) SetState(kid string, epoch uint64, st EncryptionState)
 	if !ok {
 		return ErrNoSuchKey
 	}
+	if e.State == EncryptionRevoked && st != EncryptionRevoked {
+		return ErrRevokedTerminal
+	}
+	prev := e.State
 	e.State = st
-	switch st {
-	case EncryptionRevoked:
+	if st == EncryptionRevoked {
 		if e.RevokedAt.IsZero() {
 			e.RevokedAt = time.Now()
 		}
-	case EncryptionActive:
-		// A reactivated epoch is no longer revoked; clear its revoked stamp so
-		// List does not report a stale revocation time.
-		e.RevokedAt = time.Time{}
+		// Remember the pre-revocation state so Unrevoke can restore it
+		// (never silently promote a former decrypt-only epoch to sealing).
+		if prev != EncryptionRevoked {
+			e.prevState = prev
+		}
 	}
 	s.recomputePreferredLocked(kid)
 	if s.audit != nil && st == EncryptionRevoked {
@@ -303,6 +311,44 @@ func (s *EncryptionStore) SetState(kid string, epoch uint64, st EncryptionState)
 // open.
 func (s *EncryptionStore) Revoke(kid string, epoch uint64) error {
 	return s.SetState(kid, epoch, EncryptionRevoked)
+}
+
+// Unrevoke restores a revoked encryption epoch to the state it held before
+// revocation.  It is the explicit, audited escape hatch for one-way
+// revocation, and it is disabled unless the store was constructed with
+// WithUnrevoke.
+func (s *EncryptionStore) Unrevoke(kid string, epoch uint64) error {
+	if err := validateKID(kid); err != nil {
+		return err
+	}
+	if !s.allowUnrevoke {
+		return ErrUnrevokeDisabled
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	e, ok := s.entries[encryptionID{kid: kid, epoch: epoch}]
+	if !ok {
+		return ErrNoSuchKey
+	}
+	if e.State != EncryptionRevoked {
+		return nil
+	}
+	target := e.prevState
+	if target == EncryptionRevoked {
+		// No meaningful pre-revocation state recorded (e.g. imported already
+		// revoked); the operator's explicit recovery restores it active.
+		target = EncryptionActive
+	}
+	e.State = target
+	e.RevokedAt = time.Time{}
+	e.prevState = 0
+	s.recomputePreferredLocked(kid)
+	if s.audit != nil {
+		s.audit.Record(AuditEvent{Kind: AuditUnrevoke, KID: kid, Epoch: epoch})
+	}
+	return nil
 }
 
 // RevokeKID immediately revokes every epoch for a kid and recomputes the
@@ -319,6 +365,9 @@ func (s *EncryptionStore) RevokeKID(kid string) error {
 	found := false
 	for id, e := range s.entries {
 		if id.kid == kid {
+			if e.State != EncryptionRevoked {
+				e.prevState = e.State
+			}
 			e.State = EncryptionRevoked
 			if e.RevokedAt.IsZero() {
 				e.RevokedAt = time.Now()

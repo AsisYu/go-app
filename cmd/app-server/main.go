@@ -11,6 +11,7 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -19,6 +20,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,17 +29,20 @@ import (
 )
 
 type server struct {
-	mu         sync.RWMutex
-	signer     *lease.Signer
-	master     []byte
-	scriptDir  string
-	activeKey  *protoa.Encryptor
+	mu        sync.RWMutex
+	signer    *lease.Signer
+	master    []byte
+	scriptDir string
+	activeKey *protoa.Encryptor
+
+	// adminToken 保护返回密钥本体的管理端点（如 /program/key）。
+	adminToken string
 
 	// 已下发的载荷摘要，防冒认换密钥
-	issued     map[string]issuedProgram
+	issued map[string]issuedProgram
 
 	// 简单的卡密表（真实实现应存数据库）
-	cards      map[string]cardInfo
+	cards map[string]cardInfo
 }
 
 type issuedProgram struct {
@@ -53,11 +58,11 @@ type cardInfo struct {
 }
 
 func main() {
-	addr      := flag.String("addr", ":8443", "监听地址")
-	cert      := flag.String("cert", "", "TLS 证书（留空则用 HTTP）")
-	key       := flag.String("key", "", "TLS 私钥")
+	addr := flag.String("addr", ":8443", "监听地址")
+	cert := flag.String("cert", "", "TLS 证书（留空则用 HTTP）")
+	key := flag.String("key", "", "TLS 私钥")
 	scriptDir := flag.String("scripts", "examples/app/script", "脚本目录")
-	cardKeys  := flag.String("cards", "", "逗号分隔的卡密（留空则自动生成一个）")
+	cardKeys := flag.String("cards", "", "逗号分隔的卡密（留空则自动生成一个）")
 	flag.Parse()
 
 	// 主密钥：从环境读，或随机生成（生产必须固定）
@@ -78,6 +83,13 @@ func main() {
 		}
 	}
 
+	// 管理 token：返回密钥本体的端点必须鉴权。未设置时生成随机 token 并打印。
+	adminToken := os.Getenv("ADMIN_TOKEN")
+	if adminToken == "" {
+		adminToken = randomAdminToken()
+		fmt.Printf("⚠️  未设置 ADMIN_TOKEN，已生成临时管理 token: %s\n\n", adminToken)
+	}
+
 	seed := make([]byte, ed25519.SeedSize)
 	rand.Read(seed)
 	signer, err := lease.NewSigner(seed)
@@ -87,12 +99,13 @@ func main() {
 	pub := signer.PublicKey()
 
 	s := &server{
-		signer:    signer,
-		master:    master,
-		scriptDir: *scriptDir,
-		activeKey: protoa.New(),
-		issued:    map[string]issuedProgram{},
-		cards:     map[string]cardInfo{},
+		signer:     signer,
+		master:     master,
+		scriptDir:  *scriptDir,
+		activeKey:  protoa.New(),
+		adminToken: adminToken,
+		issued:     map[string]issuedProgram{},
+		cards:      map[string]cardInfo{},
 	}
 
 	// 卡密
@@ -199,8 +212,8 @@ func (s *server) handleVerify(w http.ResponseWriter, r *http.Request) {
 
 	// payload 里带上解密密钥
 	extra := map[string]any{
-		"device_id":  req.DeviceID,
-		"nonce":      req.Nonce,
+		"device_id": req.DeviceID,
+		"nonce":     req.Nonce,
 		"services": []map[string]any{
 			{
 				"service_id":   1,
@@ -286,6 +299,10 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 // ────────────────────────────────────────────────────────
 
 func (s *server) handleProgramKey(w http.ResponseWriter, r *http.Request) {
+	// 该端点会返回 AES 解密密钥本体，必须鉴权：未授权一律 401。
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 		return
@@ -335,6 +352,28 @@ func (s *server) handleReport(w http.ResponseWriter, r *http.Request) {
 // ────────────────────────────────────────────────────────
 // 工具
 // ────────────────────────────────────────────────────────
+
+func (s *server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
+	if s.adminToken == "" {
+		writeJSON(w, 503, map[string]string{"error": "admin token not configured"})
+		return false
+	}
+	tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if tok == "" {
+		tok = r.Header.Get("X-Admin-Token")
+	}
+	if subtle.ConstantTimeCompare([]byte(tok), []byte(s.adminToken)) != 1 {
+		writeJSON(w, 401, map[string]string{"error": "unauthorized"})
+		return false
+	}
+	return true
+}
+
+func randomAdminToken() string {
+	b := make([]byte, 18)
+	rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
 
 func writeJSON(w http.ResponseWriter, code int, obj any) {
 	w.Header().Set("Content-Type", "application/json")

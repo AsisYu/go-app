@@ -23,6 +23,7 @@ var (
 	ErrKidNotAllowed  = errors.New("trust: key_kid not allowed")
 	ErrUnknownKid     = errors.New("trust: unknown key_kid")
 	ErrRevoked        = errors.New("trust: key revoked")
+	ErrNotYetValid    = errors.New("trust: key not yet valid")
 	ErrRootSignature  = errors.New("trust: root signature verification failed")
 	ErrInvalidKey     = errors.New("trust: invalid key material")
 	ErrKidConflict    = errors.New("trust: conflicting public keys for key_kid")
@@ -204,6 +205,9 @@ func (t *EncryptionTrust) State(ctx context.Context, keyKID []byte, keyEpoch uin
 		if errors.Is(err, keystore.ErrNoSuchKey) {
 			return 0, ErrUnknownKid
 		}
+		if errors.Is(err, keystore.ErrNotYetValid) {
+			return 0, ErrNotYetValid
+		}
 		return 0, err
 	}
 	switch st {
@@ -233,6 +237,8 @@ func (t *EncryptionTrust) Resolve(ctx context.Context, keyKID []byte, keyEpoch u
 			return nil, ErrUnknownKid
 		case errors.Is(err, keystore.ErrRevoked):
 			return nil, ErrRevoked
+		case errors.Is(err, keystore.ErrNotYetValid):
+			return nil, ErrNotYetValid
 		default:
 			return nil, err
 		}

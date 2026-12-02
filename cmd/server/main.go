@@ -7,12 +7,16 @@ package main
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,13 +27,21 @@ import (
 	"github.com/AsisYu/go-app/pkg/lease"
 	"github.com/AsisYu/go-app/pkg/payload"
 	"github.com/AsisYu/go-app/pkg/session"
+	"github.com/AsisYu/go-app/pkg/trust"
+	trustsigning "github.com/AsisYu/go-app/pkg/trust/signing"
 )
 
 type server struct {
-	signer *lease.Signer
-	keys   *keystore.EncryptionStore
-	sealer *envelope.Sealer
-	opener *envelope.Opener
+	signer  *lease.Signer
+	keys    *keystore.EncryptionStore
+	signing *keystore.SigningStore
+
+	// rootPriv/rootPub 是 demo 的离线信任根，用于给 SigningStore 里的每个
+	// active signing kid 签发 root-signed kid 语句（见 /signing/keys）。
+	rootPriv ed25519.PrivateKey
+	rootPub  ed25519.PublicKey
+
+	adminToken string
 
 	mu       sync.RWMutex
 	sessions map[string]*sessionState
@@ -71,10 +83,19 @@ type issueResp struct {
 }
 
 const encryptionKID = "demo-encryption"
+const signingKID = "demo-signing"
 
 func main() {
 	addr := flag.String("addr", ":8443", "listen address")
 	flag.Parse()
+
+	// 管理 token：/rotate 与签名密钥轮换/吊销都必须携带。未设置时生成随机
+	// token 并在日志打印，运维据此调用；生产环境必须显式注入 ADMIN_TOKEN。
+	adminToken := os.Getenv("ADMIN_TOKEN")
+	if adminToken == "" {
+		adminToken = randomAdminToken()
+		log.Printf("ADMIN_TOKEN 未设置，已生成临时管理 token: %s", adminToken)
+	}
 
 	seed, err := lease.RandomSeed()
 	if err != nil {
@@ -91,48 +112,73 @@ func main() {
 		log.Fatal(err)
 	}
 
+	signingStore := keystore.NewSigningStore()
+	if _, err := signingStore.Generate(signingKID); err != nil {
+		log.Fatal(err)
+	}
+
+	// demo 离线信任根：客户端必须预置该公钥（带外 pin），/trust/root 只是
+	// 诊断回显，不参与信任建立。
+	rootPub, rootPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	active, err := ks.Active(encryptionKID, now)
-	if err != nil {
-		log.Fatal(err)
-	}
-	sealer, err := envelope.NewSealer(active.Key[:])
-	if err != nil {
-		log.Fatal(err)
-	}
-	opener, err := envelope.NewOpener(active.Key[:])
 	if err != nil {
 		log.Fatal(err)
 	}
 
 	s := &server{
-		activeKey: active,
-		signer:    signer,
-		keys:      ks,
-		sealer:    sealer,
-		opener:    opener,
-		sessions:  make(map[string]*sessionState),
+		activeKey:  active,
+		signer:     signer,
+		keys:       ks,
+		signing:    signingStore,
+		rootPriv:   rootPriv,
+		rootPub:    rootPub,
+		adminToken: adminToken,
+		sessions:   make(map[string]*sessionState),
 		bindings: map[string]string{
 			// demo 凭据 -> 已绑定到 server-a。请求别的服务器必须被拒绝。
 			lease.SubjectHash("demo-card-key"): "server-a",
 		},
 	}
 
-	log.Printf("public key: %s", signer.PublicKeyB64())
 	log.Printf("listening on %s", *addr)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/pubkey", s.handlePubKey)
 	mux.HandleFunc("/issue", s.handleIssue)
 	mux.HandleFunc("/keys", s.handleKeys)
+	mux.HandleFunc("/signing/keys", s.handleSigningKeys)
+	mux.HandleFunc("/trust/root", s.handleTrustRoot)
 	mux.HandleFunc("/rotate", s.handleRotate)
+	mux.HandleFunc("/signing/rotate", s.handleSigningRotate)
+	mux.HandleFunc("/signing/revoke", s.handleSigningRevoke)
 	mux.HandleFunc("/bundle", s.handleBundle)
 	mux.HandleFunc("/program", s.handleProgram)
 	mux.HandleFunc("/program/key", s.handleProgramKey)
 	log.Fatal(http.ListenAndServe(*addr, mux))
 }
 
+func randomAdminToken() string {
+	b := make([]byte, 18)
+	if _, err := rand.Read(b); err != nil {
+		return fmt.Sprintf("demo-%d", time.Now().UnixNano())
+	}
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
 func (s *server) handlePubKey(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]string{"public_key": s.signer.PublicKeyB64()})
+	// /pubkey 是诊断端点：只供运维核对当前 active 签名公钥，不参与客户端
+	// 信任建立。客户端信任根必须预置（见 app-client 的 APP_TRUST_ROOT）。
+	e, err := s.signing.Active()
+	if err != nil {
+		writeJSON(w, 503, map[string]string{"error": "no active signing key"})
+		return
+	}
+	pub := ed25519.PrivateKey(e.Key).Public().(ed25519.PublicKey)
+	writeJSON(w, 200, map[string]string{"public_key": base64.RawURLEncoding.EncodeToString(pub)})
 }
 
 func (s *server) handleKeys(w http.ResponseWriter, r *http.Request) {
@@ -140,28 +186,118 @@ func (s *server) handleKeys(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"keys": s.keys.List()})
 }
 
+func (s *server) handleSigningKeys(w http.ResponseWriter, r *http.Request) {
+	// 返回每个 active signing kid 的 root-signed kid 语句。客户端先 pin 信任
+	// 根公钥，再校验这些语句后得到可信 kid -> 公钥映射，而不是直接信任
+	// 网络上取到的公钥。该响应只含公钥与签名，绝无签名私钥。
+	type signedKid struct {
+		KID           string `json:"kid"`
+		PublicKey     string `json:"public_key"`
+		RootSignature string `json:"root_signature"`
+	}
+	out := []signedKid{}
+	for _, info := range s.signing.List() {
+		if info.State != keystore.SigningActive.String() {
+			continue
+		}
+		e, err := s.signing.Get(info.KID)
+		if err != nil {
+			continue
+		}
+		pub := ed25519.PrivateKey(e.Key).Public().(ed25519.PublicKey)
+		sig, err := trustsigning.SignKid(s.rootPriv, info.KID, pub)
+		if err != nil {
+			continue
+		}
+		// 自检：签出的 kid 语句必须能被自己的信任根验过，防止签发侧实现
+		// 与 pkg/trust 的验签定义漂移。
+		if err := trust.VerifyKid(s.rootPub, info.KID, pub, sig); err != nil {
+			continue
+		}
+		out = append(out, signedKid{
+			KID:           info.KID,
+			PublicKey:     base64.RawURLEncoding.EncodeToString(pub),
+			RootSignature: base64.RawURLEncoding.EncodeToString(sig),
+		})
+	}
+	writeJSON(w, 200, map[string]any{"signed_kids": out})
+}
+
+func (s *server) handleTrustRoot(w http.ResponseWriter, r *http.Request) {
+	// /trust/root 是诊断回显，信任根必须带外预置，不能从这里取。
+	writeJSON(w, 200, map[string]string{"root": base64.RawURLEncoding.EncodeToString(s.rootPub)})
+}
+
+func (s *server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
+	if s.adminToken == "" {
+		writeJSON(w, 503, map[string]string{"error": "admin token not configured"})
+		return false
+	}
+	tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if tok == "" {
+		tok = r.Header.Get("X-Admin-Token")
+	}
+	if subtle.ConstantTimeCompare([]byte(tok), []byte(s.adminToken)) != 1 {
+		writeJSON(w, 401, map[string]string{"error": "unauthorized"})
+		return false
+	}
+	return true
+}
+
 func (s *server) handleRotate(w http.ResponseWriter, r *http.Request) {
-	// 生产环境必须鉴权：这是高权限操作
+	// 轮换是高权限操作：必须携带管理 token，未授权一律拒绝。
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	now := time.Now()
 	e, err := s.keys.Rotate(encryptionKID, now, 0)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	sealer, err := envelope.NewSealer(e.Key[:])
-	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	opener, err := envelope.NewOpener(e.Key[:])
-	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
 	s.mu.Lock()
-	s.sealer, s.opener, s.activeKey = sealer, opener, e
+	s.activeKey = e
 	s.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"rotated_to": e.Epoch})
+}
+
+func (s *server) handleSigningRotate(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	newKID := fmt.Sprintf("%s-%d", signingKID, time.Now().UnixNano())
+	e, err := s.signing.Rotate(newKID)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"signing_kid": e.KID})
+}
+
+func (s *server) handleSigningRevoke(w http.ResponseWriter, r *http.Request) {
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		KID string `json:"kid"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "bad request"})
+		return
+	}
+	if req.KID == "" {
+		writeJSON(w, 400, map[string]string{"error": "missing kid"})
+		return
+	}
+	if err := s.signing.Revoke(req.KID); err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"revoked": req.KID})
 }
 
 func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
@@ -357,9 +493,6 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-var _ = fmt.Sprintf
-var _ = ed25519.PublicKeySize
-
 // ────────────────────────────────────────────────────────────────
 // /program：下发加密并签名的原程序
 //   /program/key：下发对应的解密密钥
@@ -369,12 +502,13 @@ var _ = ed25519.PublicKeySize
 // KeyKID/KeyEpoch 把密文绑定到它加密时使用的那个 epoch，轮换之后仍能按
 // 信封声明的 epoch 取到正确的解密密钥，而不是误取当前 active epoch。
 type programStore struct {
-	Cipher   []byte
-	KeyRef   string
-	KeyKID   string
-	KeyEpoch uint64
-	Source   string // 明文字节数，仅用于日志
-	IssuedAt int64
+	Cipher     []byte
+	KeyRef     string
+	KeyKID     string
+	KeyEpoch   uint64
+	SigningKID string
+	Source     string // 明文字节数，仅用于日志
+	IssuedAt   int64
 }
 
 var storedPrograms sync.Map // sessionID -> *programStore
@@ -445,30 +579,38 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 签名：Ed25519 over 原始密文字节（先签名后分发）
-	sig := s.signer.SignRaw(p.Cipher)
+	// 签名：Ed25519 over 原始密文字节（先签名后分发）。用 SigningStore 的
+	// active 签名密钥，使签名密钥轮换/吊销对下发的信封真实生效。
+	signingEntry, err := s.signing.Active()
+	if err != nil {
+		writeJSON(w, 503, map[string]string{"error": "no active signing key"})
+		return
+	}
+	sig := ed25519.Sign(ed25519.PrivateKey(signingEntry.Key), p.Cipher)
 
 	sid := lease.SubjectHash(req.DeviceID + req.Nonce)
 	storedPrograms.Store(sid, &programStore{
-		Cipher:   p.Cipher,
-		KeyRef:   p.KeyRef,
-		KeyKID:   active.KID,
-		KeyEpoch: active.Epoch,
-		Source:   fmt.Sprint(len(programSource)),
-		IssuedAt: time.Now().Unix(),
+		Cipher:     p.Cipher,
+		KeyRef:     p.KeyRef,
+		KeyKID:     active.KID,
+		KeyEpoch:   active.Epoch,
+		SigningKID: signingEntry.KID,
+		Source:     fmt.Sprint(len(programSource)),
+		IssuedAt:   time.Now().Unix(),
 	})
 
-	log.Printf("下发程序 %s: 明文 %s 字节 → 密文 %d 字节, keyRef=%s, epoch=%d",
-		sid[:12], fmt.Sprint(len(programSource)), len(p.Cipher), p.KeyRef, active.Epoch)
+	log.Printf("下发程序 %s: 明文 %s 字节 → 密文 %d 字节, keyRef=%s, epoch=%d, signingKid=%s",
+		sid[:12], fmt.Sprint(len(programSource)), len(p.Cipher), p.KeyRef, active.Epoch, signingEntry.KID)
 
 	writeJSON(w, 200, map[string]any{
-		"payload":    base64.RawURLEncoding.EncodeToString(p.Cipher),
-		"signature":  base64.RawURLEncoding.EncodeToString(sig),
-		"key_ref":    p.KeyRef,
-		"key_kid":    active.KID,
-		"key_epoch":  active.Epoch,
-		"not_after":  time.Now().Add(10 * time.Minute).Unix(),
-		"session_id": sid,
+		"payload":     base64.RawURLEncoding.EncodeToString(p.Cipher),
+		"signature":   base64.RawURLEncoding.EncodeToString(sig),
+		"key_ref":     p.KeyRef,
+		"key_kid":     active.KID,
+		"key_epoch":   active.Epoch,
+		"signing_kid": signingEntry.KID,
+		"not_after":   time.Now().Add(10 * time.Minute).Unix(),
+		"session_id":  sid,
 	})
 }
 
@@ -505,9 +647,11 @@ func (s *server) handleProgramKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 不下发密钥本体：客户端只能拿到 key_kid/key_epoch 标识，真正的解密密钥
-	// 走已签名的 envelope/lease 链路按该 epoch 解析。这样即使轮换之后，这里
-	// 返回的仍然是密文当年加密所用的那个 epoch，而不是当前的 active epoch。
+	// 本 demo 不提供解密投递：这里只回显密文当年加密所用的 key_kid/key_epoch
+	// 标识，绝不下发密钥本体。客户端如需解密，必须由运维通过鉴权后的管理
+	// 通道按该 epoch 从 EncryptionStore 单独取钥；本 demo 未暴露该通道。
+	// 这样即使轮换之后，这里返回的仍然是密文当年所用的 epoch，而不是当前
+	// active epoch。
 	writeJSON(w, 200, map[string]any{
 		"key_kid":   matched.KeyKID,
 		"key_epoch": matched.KeyEpoch,

@@ -14,6 +14,7 @@ const (
 	AuditGenerate AuditEventKind = "generate"
 	AuditRotate   AuditEventKind = "rotate"
 	AuditRevoke   AuditEventKind = "revoke"
+	AuditUnrevoke AuditEventKind = "unrevoke"
 )
 
 // AuditEvent records a key-management event without key material.

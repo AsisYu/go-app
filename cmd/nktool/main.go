@@ -9,7 +9,10 @@ package main
 
 import (
 	"bufio"
+	"crypto/ed25519"
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"os"
@@ -166,11 +169,15 @@ func issueCmd(args []string) {
 	card := fs.String("card", "netcraft_TESTCARD==", "卡密")
 	device := fs.String("device", "LOCALTEST", "设备")
 	server := fs.String("server", "4399x64", "服务器")
+	seedHex := fs.String("seed", "", "dev-only：十六进制签名种子（仅本地自测，禁止用于真实签发）")
 	fs.Parse(args)
 
-	seed := make([]byte, 32)
-	for i := range seed {
-		seed[i] = byte(i + 1)
+	seed, err := resolveIssueSeed(*seedHex)
+	must(err)
+	if *seedHex != "" {
+		fmt.Fprintln(os.Stderr, "[!] 已使用 -seed 指定确定性种子：仅限本地自测，切勿用于签发真实内容")
+	} else {
+		fmt.Fprintln(os.Stderr, "[!] 未指定 -seed，使用随机临时种子（不可复现，重启即失效）")
 	}
 	signer, err := lease.NewSigner(seed)
 	must(err)
@@ -195,6 +202,27 @@ func issueCmd(args []string) {
 	}
 	fmt.Printf("[✓] v4 租约签发+验签通过（含绑定校验）\n")
 	fmt.Printf("    payload(%d B) signature(%d B)\n", len(signed.Payload), len(signed.Signature))
+}
+
+// resolveIssueSeed 返回 32 字节 Ed25519 签名种子。seedHex 为空时生成随机
+// 临时种子；非空时必须能解出恰好 32 字节。任何固定私钥都不会在代码内派生，
+// 避免被复算后用于签发真实内容。
+func resolveIssueSeed(seedHex string) ([]byte, error) {
+	if seedHex == "" {
+		seed := make([]byte, ed25519.SeedSize)
+		if _, err := rand.Read(seed); err != nil {
+			return nil, err
+		}
+		return seed, nil
+	}
+	seed, err := hex.DecodeString(seedHex)
+	if err != nil {
+		return nil, fmt.Errorf("seed 必须是十六进制字符串: %w", err)
+	}
+	if len(seed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("seed 必须是 %d 字节（%d 个十六进制字符）", ed25519.SeedSize, ed25519.SeedSize*2)
+	}
+	return seed, nil
 }
 
 func must(err error) {
