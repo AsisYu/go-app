@@ -9,7 +9,8 @@
 | 文档 | 内容 |
 |---|---|
 | [protocol/transport.md](protocol/transport.md) | 传输协议 v1/v2/v3/v4 完整规范，含所有字段、加密、错误码 |
-| [protocol/envelope.md](protocol/envelope.md) | NJS2 信封加密格式，逐字节还原 + 验证结果 |
+| [protocol/envelope-v2.md](protocol/envelope-v2.md) | **现行** Envelope v2 线格式与安全规范（`pkg/envelope/v2`） |
+| [protocol/envelope.md](protocol/envelope.md) | **历史资料**：NJS2 信封逐字节还原 + 验证结果（非现行格式） |
 | [protocol/client-arch.md](protocol/client-arch.md) | 客户端架构、PyInstaller/PyArmor 保护层分析与失效点 |
 | [protocol/features.md](protocol/features.md) | 13 项功能需求清单与自研实现思路 |
 
@@ -76,7 +77,8 @@
 
 ```
 协议设计参考      见 transport.md（含原设计的缺陷分析）
-信封加密实现      见 envelope.md + pkg/envelope
+信封加密实现      见 envelope-v2.md + pkg/envelope/v2
+NJS2 逆向记录     见 envelope.md（历史资料）
 EXE 保护框架     见 PROTECT.md + pkg/protect
 加载器架构       见 LOADER.md + pkg/runtime
 工具链搭建       见 wine_setup.md

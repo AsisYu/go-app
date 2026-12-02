@@ -1,0 +1,321 @@
+{
+  "$schema": "goapp.traceability/v1",
+  "generated_at": "2026-12-02",
+  "baseline": {
+    "branch": "main",
+    "commit": "2c684d6",
+    "merged_prs": [1, 2, 3, 4],
+    "open_prs": [5, 6]
+  },
+  "spec": "goapp 加密信封保护框架规划 Spec v1.0",
+  "status_legend": {
+    "covered": "实现与测试均已在 main，且测试断言覆盖该条要求",
+    "partial": "实现已在 main，但测试或边界覆盖不完整",
+    "pending": "实现尚未合入 main"
+  },
+  "acceptance_criteria": [
+    {
+      "id": "AC-01",
+      "title": "严格 canonical TLV；验签前不解释内部字段",
+      "implementation": [
+        { "path": "pkg/envelope/v2/envelope.go", "symbols": ["encodeHeader", "encodeBody", "decodeBody", "parseFraming"] }
+      ],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestAC01_CanonicalTLVStrictEncoding"] }
+      ],
+      "status": "covered"
+    },
+    {
+      "id": "AC-02",
+      "title": "签名与 AAD 覆盖全部安全元数据；失败一律拒绝",
+      "implementation": [
+        { "path": "pkg/envelope/v2/envelope.go", "symbols": ["signingInput", "aadFor", "Sealer.Seal", "Verifier.VerifyAndOpen"] }
+      ],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestAC02_SignatureAndAADBindings"] }
+      ],
+      "status": "covered"
+    },
+    {
+      "id": "AC-03",
+      "title": "密钥生命周期 active / decrypt-only / revoked；未知或吊销必拒",
+      "implementation": [
+        { "path": "pkg/envelope/v2/envelope.go", "symbols": ["KeyResolver", "KeyState", "Verifier.VerifyAndOpen"] },
+        { "path": "pkg/trust/trust.go", "symbols": ["EncryptionTrust.State", "EncryptionTrust.Resolve", "NewEncryptionTrust"] },
+        { "path": "pkg/keystore/encryption.go", "symbols": ["EncryptionStore.State", "EncryptionStore.Rotate", "EncryptionStore.Revoke", "EncryptionStore.Unrevoke"] }
+      ],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestAC03_KeyLifecycleStates"] },
+        { "path": "pkg/keystore/keystore_test.go", "names": ["密钥生命周期、轮换、吊销、恢复相关用例"] }
+      ],
+      "status": "covered"
+    },
+    {
+      "id": "AC-04",
+      "title": "同一 GCM 密钥下 nonce 不重复；随机源失败中止封装",
+      "implementation": [
+        { "path": "pkg/envelope/v2/envelope.go", "symbols": ["Sealer.Seal", "NonceStore", "cryptoRand"] }
+      ],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestAC04_NonceStoreAndRandFailure"] }
+      ],
+      "status": "covered",
+      "notes": "封装侧 NonceStore 已强制注入；跨进程 nonce 存储接线仍属 T05。"
+    },
+    {
+      "id": "AC-05",
+      "title": "持久化、原子防重放；旧版本与低序号不得回滚",
+      "implementation": [
+        { "path": "pkg/envelope/v2/envelope.go", "symbols": ["ReplayIdentity", "Verifier.VerifyAndOpen"] },
+        { "path": "pkg/replay/store.go", "symbols": ["Store.Reserve", "Store.Commit", "Store.Rollback"] },
+        { "path": "pkg/replay/wal.go", "symbols": ["appendReserve", "appendCommit", "appendRollback"] }
+      ],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestAC05_ReplaySequenceMonotonic"] },
+        { "path": "pkg/envelope/v2/nt09_replay_crash_restart_test.go", "names": ["TestNT09_DurableCrashRestartAtMostOnce", "TestNT09_CommittedNonceRejectedAfterRestart"] }
+      ],
+      "status": "covered",
+      "notes": "语义为 at-most-once；未提交预留默认 TTL 1 分钟后释放。"
+    },
+    {
+      "id": "AC-06",
+      "title": "HKDF info 与签名/AAD 绑定同一上下文；跨环境不得互解",
+      "implementation": [
+        { "path": "pkg/envelope/v2/envelope.go", "symbols": ["deriveKey", "encodeHeader", "aadFor", "signingInput"] }
+      ],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestAC06_BindingFieldTamperRejected"] }
+      ],
+      "status": "covered",
+      "notes": "当前 info 直接使用完整 canonical header，与签名、AAD 同源。"
+    },
+    {
+      "id": "AC-07",
+      "title": "解码严格且有资源上限；拒绝截断、尾随、非规范与超大长度",
+      "implementation": [
+        { "path": "pkg/envelope/v2/envelope.go", "symbols": ["parseFraming", "decodeBody", "MaxBodyLen", "MaxBindingLen"] }
+      ],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestAC07_BoundedFramingRejections"] },
+        { "path": "pkg/envelope/v2/fuzz_test.go", "names": ["FuzzFraming"] }
+      ],
+      "status": "covered"
+    },
+    {
+      "id": "AC-08",
+      "title": "无 legacy / 明文 fallback；无 skip_verify",
+      "implementation": [
+        { "path": "pkg/envelope/v2/envelope.go", "symbols": ["Magic", "parseFraming", "Sealer.Seal"] }
+      ],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestAC08_NoLegacyOrPlaintextFallback"] }
+      ],
+      "status": "covered"
+    },
+    {
+      "id": "AC-09",
+      "title": "被拒信封不触发 KeyResolver / Replay 等副作用",
+      "implementation": [
+        { "path": "pkg/envelope/v2/envelope.go", "symbols": ["Verifier.VerifyAndOpen"] }
+      ],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestAC09_RejectedEnvelopeHasNoResolverOrReplayCalls"] }
+      ],
+      "status": "covered"
+    },
+    {
+      "id": "AC-10",
+      "title": "畸形输入不 panic，错误映射统一",
+      "implementation": [
+        { "path": "pkg/envelope/v2/envelope.go", "symbols": ["parseFraming", "decodeBody", "验证错误集合"] }
+      ],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestAC10_NoPanicOnMutatedInputs"] },
+        { "path": "pkg/envelope/v2/fuzz_test.go", "names": ["FuzzFraming", "FuzzVerifiedOpen"] }
+      ],
+      "status": "covered"
+    }
+  ],
+  "negative_tests": [
+    {
+      "id": "NT-01",
+      "title": "逐字段篡改全部拒绝，阳性对照通过",
+      "covers": ["AC-01", "AC-02"],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestNT01_FieldByFieldTamperingRejected"] },
+        { "path": "pkg/envelope/v2/regression_test.go", "names": ["B1 正确偏移篡改回归"] }
+      ],
+      "status": "covered"
+    },
+    {
+      "id": "NT-02",
+      "title": "同一信封重放被拒；at-most-once",
+      "covers": ["AC-05"],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestNT02_AtMostOnceAndReplayRejection", "TestNT08_ConcurrentSameEnvelopeAtMostOnce"] }
+      ],
+      "status": "covered"
+    },
+    {
+      "id": "NT-03",
+      "title": "legacy / 低 seq / 吊销 / 未知版本 / 删字段 / 旧套件全部拒绝",
+      "covers": ["AC-01", "AC-03", "AC-05"],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestNT03_LegacyLowSeqRevokedUnknownVersionDeletedFieldOldSuite"] },
+        { "path": "pkg/envelope/v2/regression_test.go", "names": ["ATK-03 低 seq 回归"] }
+      ],
+      "status": "covered"
+    },
+    {
+      "id": "NT-04",
+      "title": "随机源错误、重复 nonce、错误 nonce 解密拒绝",
+      "covers": ["AC-04"],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestNT04_RandomNonceErrorsAndWrongNonce"] }
+      ],
+      "status": "covered"
+    },
+    {
+      "id": "NT-05",
+      "title": "密钥全生命周期与过期；decrypt-only 不等于可执行",
+      "covers": ["AC-03"],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestNT05_KeyLifecycleAndExpiry"] }
+      ],
+      "status": "partial",
+      "notes": "信封层只区分可解密状态；执行授权语义依赖 T05 / T04 runtime 落地。"
+    },
+    {
+      "id": "NT-06",
+      "title": "绑定字段互换后签名有效但 AEAD 拒绝",
+      "covers": ["AC-06"],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestNT06_BindingFieldSwapAADMismatch"] }
+      ],
+      "status": "covered"
+    },
+    {
+      "id": "NT-07",
+      "title": "畸形输入有界拒绝，无 panic / OOM",
+      "covers": ["AC-07", "AC-10"],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestNT07_BoundedParsingAndNonCanonical"] },
+        { "path": "pkg/envelope/v2/testdata/fuzz", "names": ["FuzzFraming / FuzzVerifiedOpen 种子语料"] }
+      ],
+      "status": "covered"
+    },
+    {
+      "id": "NT-08",
+      "title": "并发同一信封恰好一次；无数据竞争",
+      "covers": ["AC-02", "AC-05"],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestNT08_ConcurrentSameEnvelopeAtMostOnce"] }
+      ],
+      "status": "covered"
+    },
+    {
+      "id": "NT-09",
+      "title": "崩溃/重启后 at-most-once；已提交载荷不得再次执行",
+      "covers": ["AC-05"],
+      "tests": [
+        { "path": "pkg/envelope/v2/nt09_replay_crash_restart_test.go", "names": ["TestNT09_DurableCrashRestartAtMostOnce", "TestNT09_CommittedNonceRejectedAfterRestart"] },
+        { "path": "pkg/replay/recovery_test.go", "names": ["崩溃恢复与 TTL 用例"] }
+      ],
+      "status": "covered",
+      "notes": "使用 pkg/replay 真实持久化 store；执行层崩溃恢复仍待 runtime 适配。"
+    },
+    {
+      "id": "NT-10",
+      "title": "被拒信封无执行副作用；越权 HostBridge 被拒",
+      "covers": ["AC-08", "AC-09"],
+      "tests": [
+        { "path": "pkg/envelope/v2/ac_nt_test.go", "names": ["TestNT10_RejectedEnvelopeHasNoExecutionSideEffects"] }
+      ],
+      "status": "partial",
+      "notes": "当前只验证 Resolver/Replay 副作用；Engine/HostBridge 执行副作用探针依赖 T04 runtime（PR #5）。"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "T01",
+      "title": "Envelope v2 核心实现（canonical TLV / Ed25519 / HKDF / AES-GCM / 状态机）",
+      "status": "merged",
+      "pr": 1,
+      "commit": "f60b64d"
+    },
+    {
+      "id": "T02",
+      "title": "pkg/trust + keystore 拆分（签名根/加密根、kid、epoch、吊销、轮换）",
+      "status": "merged",
+      "pr": 2,
+      "commit": "6101f00"
+    },
+    {
+      "id": "T03",
+      "title": "持久化原子 ReplayStore（at-most-once、WAL、崩溃恢复）",
+      "status": "merged",
+      "pr": 4,
+      "commit": "b395a92"
+    },
+    {
+      "id": "T06",
+      "title": "AC/NT 测试矩阵、门禁脚本与 GitHub Actions",
+      "status": "merged",
+      "pr": 3,
+      "commit": "2c684d6"
+    },
+    {
+      "id": "T04",
+      "title": "运行时硬化（只接受 VerifiedPayload、删除旁路、HostBridge 白名单）",
+      "status": "open",
+      "pr": 5,
+      "notes": "未合入；合入前执行链路仍未收口到 envelope/v2。"
+    },
+    {
+      "id": "T05",
+      "title": "清理现状缺口（签名作用域、decrypt-only 执行语义、NonceStore 接线、demo 密钥投递）",
+      "status": "pending"
+    },
+    {
+      "id": "T07",
+      "title": "lease/session canonical 化与真实会话派生",
+      "status": "pending"
+    }
+  ],
+  "gaps": [
+    {
+      "id": "DOC-01",
+      "title": "docs/protocol/envelope.md 仍是 NJS2 历史规范，未标注 legacy",
+      "location": "docs/protocol/envelope.md:1",
+      "status": "fixed_in_draft",
+      "fix": "文件头已加历史资料标记并指向 envelope-v2.md"
+    },
+    {
+      "id": "DOC-02",
+      "title": "docs/README.md 把 envelope.md 当作现行信封格式",
+      "location": "docs/README.md:13",
+      "status": "fixed_in_draft",
+      "fix": "索引改为“历史资料”，新增 envelope-v2.md 现行条目"
+    },
+    {
+      "id": "DOC-03",
+      "title": "docs/README.md 的“信封加密实现”仍指向 v1 的 pkg/envelope",
+      "location": "docs/README.md:80",
+      "status": "fixed_in_draft",
+      "fix": "改为 envelope-v2.md + pkg/envelope/v2"
+    },
+    {
+      "id": "DOC-04",
+      "title": "docs/traceability.json 此前不存在，本文件为初稿",
+      "location": "docs/traceability.json",
+      "status": "fixed_in_draft"
+    },
+    {
+      "id": "DOC-05",
+      "title": "门禁脚本 ALLOW_MISSING_PKGS 曾豁免 pkg/trust，T02 已合入后成为残留占位",
+      "location": "scripts/envelope_v2_gate.sh:30",
+      "status": "fix_in_progress",
+      "fix": "架构主控已另开小 PR 清理；文档按清理后行为写：四个受测包必须存在并被测量，缺失即失败"
+    }
+  ]
+}
