@@ -1,7 +1,8 @@
 // Command loader 演示「exe 只是加载器」架构。
 //
 // 磁盘上的这个 exe 里没有任何业务逻辑。业务逻辑由服务端每次启动时下发，
-// 通过 envelope/v2 验签解密后进入受控引擎执行。
+// 客户端只用带外预置的 Ed25519 root 校验签名 manifest，再通过 envelope/v2
+// 验签解密后进入受控引擎执行。
 package main
 
 import (
@@ -9,6 +10,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -16,6 +18,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -23,6 +27,7 @@ import (
 	"github.com/AsisYu/go-app/pkg/runtime"
 	runtimefake "github.com/AsisYu/go-app/pkg/runtime/fake"
 	runtimejs "github.com/AsisYu/go-app/pkg/runtime/js"
+	"github.com/AsisYu/go-app/pkg/trust"
 )
 
 func main() {
@@ -31,22 +36,22 @@ func main() {
 	build := flag.String("build", "build-20260101", "客户端构建标识")
 	engineName := flag.String("engine", "goja", "脚本引擎：goja | fake")
 	timeout := flag.Duration("timeout", 10*time.Second, "单次执行超时")
+	trustRoot := flag.String("trust-root", os.Getenv("APP_TRUST_ROOT"), "pinned base64url Ed25519 signing root")
 	flag.Parse()
+
+	// 1. 只从带外预置的 root 建立信任，并通过签名 manifest 发现 signing kids。
+	rootPub, err := parseTrustRoot(*trustRoot)
+	if err != nil {
+		log.Fatalf("[boot] 信任根无效: %v", err)
+	}
+	signingKeys, err := fetchSigningKeys(*server, rootPub)
+	if err != nil {
+		log.Fatalf("[boot] 签名 manifest 校验失败: %v", err)
+	}
+	fmt.Printf("[boot] 信任根: %s...\n", base64.RawURLEncoding.EncodeToString(rootPub)[:16])
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-
-	// 1. 取服务端公钥（唯一信任传递：公钥本身可公开）
-	pubB64, err := fetchPubKey(*server)
-	if err != nil {
-		log.Fatalf("[boot] 取公钥失败: %v", err)
-	}
-	pubRaw, err := base64.RawURLEncoding.DecodeString(pubB64)
-	if err != nil || len(pubRaw) != ed25519.PublicKeySize {
-		log.Fatalf("[boot] 公钥无效")
-	}
-	pub := ed25519.PublicKey(pubRaw)
-	fmt.Printf("[boot] 服务端公钥: %s...\n", pubB64[:16])
 
 	// 2. 选择引擎
 	var engine runtime.Engine
@@ -66,7 +71,7 @@ func main() {
 		log.Fatalf("[fail] 获取程序: %v", err)
 	}
 	verifier := envelopev2.NewVerifier(envelopev2.TrustBundle{
-		VerifyKeys: map[string]ed25519.PublicKey{string(pub): pub},
+		VerifyKeys: signingKeys,
 		Resolver:   &programKeyResolver{base: *server},
 		Replay:     newMemReplay(),
 	})
@@ -145,30 +150,56 @@ func sanitize(s string, max int) string {
 	return string(out)
 }
 
-func fetchPubKey(base string) (string, error) {
+func parseTrustRoot(encoded string) (ed25519.PublicKey, error) {
+	if encoded == "" {
+		return nil, fmt.Errorf("pass -trust-root or set APP_TRUST_ROOT")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("root must be %d bytes", ed25519.PublicKeySize)
+	}
+	return ed25519.PublicKey(raw), nil
+}
+
+func fetchSigningKeys(base string, pinnedRoot ed25519.PublicKey) (map[string]ed25519.PublicKey, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/pubkey", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/signing/keys", nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
-
 	var out struct {
-		PublicKey string `json:"public_key"`
+		Manifest trust.SigningManifest `json:"manifest"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(&out); err != nil {
-		return "", err
+		return nil, err
 	}
-	if out.PublicKey == "" {
-		return "", fmt.Errorf("empty public key")
+
+	statePath, err := loaderManifestStatePath(pinnedRoot)
+	if err != nil {
+		return nil, err
 	}
-	return out.PublicKey, nil
+	return trust.NewManifestState(statePath).Accept(pinnedRoot, out.Manifest, time.Now())
+}
+
+func loaderManifestStatePath(root ed25519.PublicKey) (string, error) {
+	if path := os.Getenv("APP_TRUST_STATE"); path != "" {
+		return path, nil
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("trust manifest state directory: %w", err)
+	}
+	sum := sha256.Sum256(root)
+	return filepath.Join(dir, "go-app", fmt.Sprintf("trust-%x.json", sum[:8])), nil
 }
 
 func fetchProgram(ctx context.Context, base, device, build, nonce string) ([]byte, error) {

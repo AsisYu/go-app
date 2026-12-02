@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"encoding/base64"
@@ -13,9 +14,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AsisYu/go-app/pkg/envelope"
 	envelopev2 "github.com/AsisYu/go-app/pkg/envelope/v2"
 	"github.com/AsisYu/go-app/pkg/keystore"
 	"github.com/AsisYu/go-app/pkg/lease"
+	"github.com/AsisYu/go-app/pkg/payload"
+	"github.com/AsisYu/go-app/pkg/session"
 	"github.com/AsisYu/go-app/pkg/trust"
 )
 
@@ -91,25 +95,7 @@ func doRequest(t *testing.T, s *server, path string, body any, admin bool) *http
 		req.Header.Set("Authorization", "Bearer "+testAdminToken)
 	}
 	rec := httptest.NewRecorder()
-
-	switch path {
-	case "/program":
-		s.handleProgram(rec, req)
-	case "/program/key":
-		s.handleProgramKey(rec, req)
-	case "/rotate":
-		s.handleRotate(rec, req)
-	case "/signing/rotate":
-		s.handleSigningRotate(rec, req)
-	case "/signing/revoke":
-		s.handleSigningRevoke(rec, req)
-	case "/signing/keys":
-		s.handleSigningKeys(rec, req)
-	case "/trust/root":
-		s.handleTrustRoot(rec, req)
-	default:
-		t.Fatalf("unhandled test path %s", path)
-	}
+	newMux(s).ServeHTTP(rec, req)
 	return rec
 }
 
@@ -125,37 +111,163 @@ func doJSON(t *testing.T, s *server, path string, body any, admin bool) map[stri
 	return out
 }
 
-// trustedSigningKeys walks the demo's root + root-signed-kid endpoints through
-// pkg/trust, returning the verified kid -> public key map.  This is exactly the
-// client-side trust bootstrap the demo is meant to exercise.
-func trustedSigningKeys(t *testing.T, s *server) map[string]ed25519.PublicKey {
+func fetchSigningManifest(t *testing.T, s *server) (trust.SigningManifest, map[string]ed25519.PublicKey) {
 	t.Helper()
-
-	rootB64, _ := doJSON(t, s, "/trust/root", nil, false)["root"].(string)
-	rootRaw, err := base64.RawURLEncoding.DecodeString(rootB64)
+	rec := doRequest(t, s, "/signing/keys", nil, false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/signing/keys status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Manifest trust.SigningManifest `json:"manifest"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	keys, err := trust.VerifySigningManifest(s.rootPub, out.Manifest, time.Now())
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("verify signing manifest: %v", err)
+	}
+	return out.Manifest, keys
+}
+
+func TestSigningKeysServeFreshSignedManifestAndPropagateRevocation(t *testing.T) {
+	s := newTestServer(t)
+
+	first, keys := fetchSigningManifest(t, s)
+	if first.Generation == 0 {
+		t.Fatal("manifest generation must be positive")
+	}
+	if _, ok := keys[signingKID]; !ok {
+		t.Fatalf("initial manifest keys = %v, want %s", keys, signingKID)
 	}
 
-	st := trust.NewSigningTrust()
-	if err := st.PinRoot(ed25519.PublicKey(rootRaw)); err != nil {
-		t.Fatal(err)
+	rot := doJSON(t, s, "/signing/rotate", nil, true)
+	newKID, _ := rot["signing_kid"].(string)
+	if newKID == "" {
+		t.Fatalf("rotation response = %v", rot)
+	}
+	second, keys := fetchSigningManifest(t, s)
+	if second.Generation <= first.Generation {
+		t.Fatalf("manifest generation did not advance: first=%d second=%d", first.Generation, second.Generation)
+	}
+	if _, ok := keys[signingKID]; ok {
+		t.Fatal("revoked kid must be absent from the next signed manifest")
+	}
+	if _, ok := keys[newKID]; !ok {
+		t.Fatalf("rotated kid %s missing from manifest keys %v", newKID, keys)
 	}
 
-	kids, _ := doJSON(t, s, "/signing/keys", nil, false)["signed_kids"].([]any)
-	for _, k := range kids {
-		m := k.(map[string]any)
-		pubRaw, _ := base64.RawURLEncoding.DecodeString(m["public_key"].(string))
-		sigRaw, _ := base64.RawURLEncoding.DecodeString(m["root_signature"].(string))
-		if err := st.AddSignedKid(trust.SignedKid{
-			KID:           m["kid"].(string),
-			PublicKey:     ed25519.PublicKey(pubRaw),
-			RootSignature: sigRaw,
-		}); err != nil {
-			t.Fatalf("AddSignedKid(%v): %v", m["kid"], err)
+	if rec := doRequest(t, s, "/signing/revoke", map[string]any{"kid": newKID}, true); rec.Code != http.StatusOK {
+		t.Fatalf("revoke final kid status = %d, want 200", rec.Code)
+	}
+	third, finalKeys := fetchSigningManifest(t, s)
+	if third.Generation <= second.Generation {
+		t.Fatalf("manifest generation did not advance after final revoke: second=%d third=%d", second.Generation, third.Generation)
+	}
+	if len(finalKeys) != 0 {
+		t.Fatalf("final revocation manifest keys = %v, want none", finalKeys)
+	}
+}
+
+type blockingResponseWriter struct {
+	header  http.Header
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+	body    bytes.Buffer
+}
+
+func newBlockingResponseWriter() *blockingResponseWriter {
+	return &blockingResponseWriter{
+		header:  make(http.Header),
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+}
+
+func (w *blockingResponseWriter) Header() http.Header { return w.header }
+
+func (w *blockingResponseWriter) WriteHeader(int) {}
+
+func (w *blockingResponseWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.started) })
+	<-w.release
+	return w.body.Write(p)
+}
+
+func TestSigningManifestResponseWriteDoesNotBlockRevoke(t *testing.T) {
+	s := newTestServer(t)
+	w := newBlockingResponseWriter()
+	manifestDone := make(chan struct{})
+	go func() {
+		defer close(manifestDone)
+		s.handleSigningKeys(w, httptest.NewRequest(http.MethodGet, "/signing/keys", nil))
+	}()
+
+	select {
+	case <-w.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("manifest handler did not produce a response")
+	}
+
+	revokeDone := make(chan struct{})
+	go func() {
+		defer close(revokeDone)
+		rec := doRequest(t, s, "/signing/revoke", map[string]any{"kid": signingKID}, true)
+		if rec.Code != http.StatusOK {
+			t.Errorf("revoke status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+		}
+	}()
+
+	revokeReturnedWhileManifestWriteBlocked := false
+	select {
+	case <-revokeDone:
+		revokeReturnedWhileManifestWriteBlocked = true
+	case <-time.After(time.Second):
+	}
+
+	close(w.release)
+	<-manifestDone
+	<-revokeDone
+
+	var current struct {
+		Manifest trust.SigningManifest `json:"manifest"`
+	}
+	if err := json.Unmarshal(w.body.Bytes(), &current); err != nil {
+		t.Fatal(err)
+	}
+	if !revokeReturnedWhileManifestWriteBlocked {
+		t.Fatal("revoke waited for a blocked signing-manifest response write")
+	}
+	if !manifestContainsKID(current.Manifest, signingKID) {
+		t.Fatalf("in-flight manifest snapshot lost kid %q before revocation", signingKID)
+	}
+
+	for i := 0; i < 32; i++ {
+		manifest, keys := fetchSigningManifest(t, s)
+		if manifestContainsKID(manifest, signingKID) {
+			t.Fatalf("new manifest %d still contains revoked kid %q", i, signingKID)
+		}
+		if _, ok := keys[signingKID]; ok {
+			t.Fatalf("new verified manifest %d still trusts revoked kid %q", i, signingKID)
 		}
 	}
-	keys, err := st.VerifyKeys()
+}
+
+func manifestContainsKID(manifest trust.SigningManifest, kid string) bool {
+	for _, manifestKid := range manifest.Kids {
+		if manifestKid.KID == kid {
+			return true
+		}
+	}
+	return false
+}
+
+// trustedSigningKeys verifies the root-signed manifest returned by the demo's
+// /signing/keys endpoint through pkg/trust.
+func trustedSigningKeys(t *testing.T, s *server, pinnedRoot ed25519.PublicKey) map[string]ed25519.PublicKey {
+	t.Helper()
+	keys, err := trustSigningKeys(s, pinnedRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +373,7 @@ func TestRotateRequiresAdminToken(t *testing.T) {
 // programSource。
 func TestProgramSealedAndVerifiable(t *testing.T) {
 	s := newTestServer(t)
-	keys := trustedSigningKeys(t, s)
+	keys := trustedSigningKeys(t, s, s.rootPub)
 
 	envB64, _ := doJSON(t, s, "/program", map[string]any{
 		"device_id": "device-1",
@@ -284,7 +396,7 @@ func TestProgramSealedAndVerifiable(t *testing.T) {
 // 消失且不能再验过新 envelope。
 func TestSigningRotationChangesProgramSignature(t *testing.T) {
 	s := newTestServer(t)
-	keys1 := trustedSigningKeys(t, s)
+	keys1 := trustedSigningKeys(t, s, s.rootPub)
 
 	env1, _ := doJSON(t, s, "/program", map[string]any{
 		"device_id": "device-1",
@@ -312,7 +424,7 @@ func TestSigningRotationChangesProgramSignature(t *testing.T) {
 		"caps":      []string{"general"},
 	}, false)["envelope"].(string)
 
-	keys2 := trustedSigningKeys(t, s)
+	keys2 := trustedSigningKeys(t, s, s.rootPub)
 	vp2 := verifyProgram(t, s, env2, keys2)
 	if got := string(vp2.Header().SigningKID); got != kid2 {
 		t.Fatalf("second envelope signing kid = %q, want %q", got, kid2)
@@ -340,4 +452,279 @@ func TestSigningRevokeAffectsProgramIssuance(t *testing.T) {
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("/program after revoke status = %d, want 503", rec.Code)
 	}
+}
+
+func validIssueRequest(t *testing.T, subject string) (issueReq, *session.Pair) {
+	t.Helper()
+	pair, err := session.NewEphemeralPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return issueReq{
+		Subject:      subject,
+		DeviceID:     "device-1",
+		BindServer:   "server-a",
+		BuildID:      "build-1",
+		ClientVer:    "1.0.0",
+		ClientPub:    base64.RawURLEncoding.EncodeToString(pair.Public[:]),
+		Capabilities: []string{"general", "chat"},
+	}, pair
+}
+
+func postJSONAt(t *testing.T, url string, body any, out any) int {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if out != nil {
+		if err := json.NewDecoder(resp.Body).Decode(out); err != nil {
+			t.Fatalf("decode %s: %v", url, err)
+		}
+	}
+	return resp.StatusCode
+}
+
+func TestIssueHTTPRouteAndMissingFields(t *testing.T) {
+	s := newTestServer(t)
+	ts := httptest.NewServer(newMux(s))
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL + "/issue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /issue status = %d, want 405", resp.StatusCode)
+	}
+
+	cases := []struct {
+		name string
+		mut  func(*issueReq)
+	}{
+		{"subject", func(r *issueReq) { r.Subject = "" }},
+		{"device", func(r *issueReq) { r.DeviceID = "" }},
+		{"bind server", func(r *issueReq) { r.BindServer = "" }},
+		{"build", func(r *issueReq) { r.BuildID = "" }},
+		{"client pub", func(r *issueReq) { r.ClientPub = "" }},
+	}
+	for _, tc := range cases {
+		req, _ := validIssueRequest(t, "missing-"+tc.name)
+		tc.mut(&req)
+		if code := postJSONAt(t, ts.URL+"/issue", req, nil); code != http.StatusBadRequest {
+			t.Fatalf("missing %s status = %d, want 400", tc.name, code)
+		}
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.bindings) != 0 || len(s.sessions) != 0 {
+		t.Fatalf("invalid requests mutated state: bindings=%v sessions=%d", s.bindings, len(s.sessions))
+	}
+}
+
+func TestIssueHTTPRejectsInvalidBeforeCommitAndRunsFullChain(t *testing.T) {
+	s := newTestServer(t)
+	ts := httptest.NewServer(newMux(s))
+	defer ts.Close()
+
+	req, _ := validIssueRequest(t, "transaction-retry")
+	req.BindServer = ""
+	if rec := doRequest(t, s, "/issue", req, false); rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing bind_server status = %d, want 400", rec.Code)
+	}
+	subjectHash := lease.SubjectHash(req.Subject)
+	s.mu.RLock()
+	_, bound := s.bindings[subjectHash]
+	sessionCount := len(s.sessions)
+	s.mu.RUnlock()
+	if bound || sessionCount != 0 {
+		t.Fatalf("failed /issue mutated state: bound=%v sessions=%d", bound, sessionCount)
+	}
+
+	req, pair := validIssueRequest(t, "transaction-retry")
+	var issued issueResp
+	if code := postJSONAt(t, ts.URL+"/issue", req, &issued); code != http.StatusOK {
+		t.Fatalf("valid retry status = %d, want 200", code)
+	}
+	if issued.Lease.Payload == "" || issued.Lease.Signature == "" || issued.SessionID == "" {
+		t.Fatalf("incomplete /issue response: %+v", issued)
+	}
+
+	keys := trustedSigningKeys(t, s, s.rootPub)
+	verifier, err := lease.NewVerifierWithKeys(keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverPub, err := base64.RawURLEncoding.DecodeString(issued.ServerPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := verifier.Verify(issued.Lease, lease.Expect{
+		BuildID:      req.BuildID,
+		SubjectHash:  lease.SubjectHash(req.Subject),
+		ServerID:     req.BindServer,
+		DeviceID:     req.DeviceID,
+		Session:      issued.SessionID,
+		KeyVersion:   1,
+		EphemeralPub: serverPub,
+	}, time.Now())
+	if err != nil {
+		t.Fatalf("verify issued lease: %v", err)
+	}
+	if grant.SigningKID != signingKID {
+		t.Fatalf("lease signing kid = %q, want %q", grant.SigningKID, signingKID)
+	}
+
+	shared, err := pair.DeriveShared(grant.EphemeralPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientKeys, err := session.DeriveTranscriptKeys(shared, grant.Salt, session.Info{
+		BuildID:     grant.BuildID,
+		ServerID:    grant.ServerID,
+		ComponentID: "app",
+		SessionID:   grant.Session,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opener, err := envelope.NewOpener(clientKeys.Enc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bundleResp struct {
+		Envelope string `json:"envelope"`
+	}
+	if code := postJSONAt(t, ts.URL+"/bundle", map[string]any{"session_id": issued.SessionID}, &bundleResp); code != http.StatusOK {
+		t.Fatalf("/bundle status = %d, want 200", code)
+	}
+	plain, err := opener.OpenString(bundleResp.Envelope, time.Now().Unix())
+	if err != nil {
+		t.Fatalf("open issued session response: %v", err)
+	}
+	bundle, err := payload.UnmarshalBundle(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bundle.Artifacts) == 0 {
+		t.Fatal("issued session must authorize payload artifacts")
+	}
+
+	tooManyReq, _ := validIssueRequest(t, "too-many-caps")
+	tooManyReq.Capabilities = make([]string, lease.MaxCaps+1)
+	if code := postJSONAt(t, ts.URL+"/issue", tooManyReq, nil); code != http.StatusBadRequest {
+		t.Fatalf("1025 caps status = %d, want 400", code)
+	}
+	s.mu.RLock()
+	_, tooManyBound := s.bindings[lease.SubjectHash(tooManyReq.Subject)]
+	afterCount := len(s.sessions)
+	s.mu.RUnlock()
+	if tooManyBound || afterCount != sessionCount+1 {
+		t.Fatalf("1025-cap request mutated state: bound=%v sessions=%d want=%d", tooManyBound, afterCount, sessionCount+1)
+	}
+}
+
+func TestIssueHTTPRejectsOldLeaseAfterSigningRotationAndRevocation(t *testing.T) {
+	s := newTestServer(t)
+	ts := httptest.NewServer(newMux(s))
+	defer ts.Close()
+
+	req, _ := validIssueRequest(t, "rotation-card")
+	var oldIssued issueResp
+	if code := postJSONAt(t, ts.URL+"/issue", req, &oldIssued); code != http.StatusOK {
+		t.Fatalf("initial /issue status = %d, want 200", code)
+	}
+	oldKeys := trustedSigningKeys(t, s, s.rootPub)
+	oldVerifier, err := lease.NewVerifierWithKeys(oldKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverPub, _ := base64.RawURLEncoding.DecodeString(oldIssued.ServerPub)
+	expect := lease.Expect{
+		BuildID: req.BuildID, SubjectHash: lease.SubjectHash(req.Subject),
+		ServerID: req.BindServer, DeviceID: req.DeviceID, Session: oldIssued.SessionID,
+		KeyVersion: 1, EphemeralPub: serverPub,
+	}
+	if _, err := oldVerifier.Verify(oldIssued.Lease, expect, time.Now()); err != nil {
+		t.Fatalf("old lease before rotation: %v", err)
+	}
+
+	rot := doJSON(t, s, "/signing/rotate", map[string]any{}, true)
+	newKID, _ := rot["signing_kid"].(string)
+	if newKID == "" || newKID == signingKID {
+		t.Fatalf("rotation response = %v", rot)
+	}
+	rotatedKeys := trustedSigningKeys(t, s, s.rootPub)
+	if _, ok := rotatedKeys[signingKID]; ok {
+		t.Fatal("revoked pre-rotation kid must be absent from refreshed trust set")
+	}
+	rotatedVerifier, err := lease.NewVerifierWithKeys(rotatedKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rotatedVerifier.Verify(oldIssued.Lease, expect, time.Now()); err == nil {
+		t.Fatal("old lease must be rejected after signing-key rotation")
+	}
+
+	var newIssued issueResp
+	if code := postJSONAt(t, ts.URL+"/issue", req, &newIssued); code != http.StatusOK {
+		t.Fatalf("post-rotation /issue status = %d, want 200", code)
+	}
+	newVerifier, err := lease.NewVerifierWithKeys(rotatedKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newServerPub, _ := base64.RawURLEncoding.DecodeString(newIssued.ServerPub)
+	newExpect := expect
+	newExpect.Session = newIssued.SessionID
+	newExpect.EphemeralPub = newServerPub
+	newGrant, err := newVerifier.Verify(newIssued.Lease, newExpect, time.Now())
+	if err != nil {
+		t.Fatalf("new lease after rotation: %v", err)
+	}
+	if newGrant.SigningKID != newKID {
+		t.Fatalf("new lease signing kid = %q, want %q", newGrant.SigningKID, newKID)
+	}
+
+	if rec := doRequest(t, s, "/signing/revoke", map[string]any{"kid": newKID}, true); rec.Code != http.StatusOK {
+		t.Fatalf("revoke status = %d, want 200", rec.Code)
+	}
+	if _, err := trustSigningKeys(s, s.rootPub); err == nil {
+		t.Fatal("refreshed trust set must have no keys after revoking the last signing kid")
+	}
+	afterRevokeReq, _ := validIssueRequest(t, "after-revoke")
+	if code := postJSONAt(t, ts.URL+"/issue", afterRevokeReq, nil); code != http.StatusServiceUnavailable {
+		t.Fatalf("/issue after revoke status = %d, want 503", code)
+	}
+}
+
+func trustSigningKeys(s *server, pinnedRoot ed25519.PublicKey) (map[string]ed25519.PublicKey, error) {
+	req := httptest.NewRequest(http.MethodGet, "/signing/keys", nil)
+	rec := httptest.NewRecorder()
+	s.handleSigningKeys(rec, req)
+	if rec.Code != http.StatusOK {
+		return nil, fmt.Errorf("signing manifest status %d: %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Manifest trust.SigningManifest `json:"manifest"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		return nil, err
+	}
+	keys, err := trust.VerifySigningManifest(pinnedRoot, out.Manifest, time.Now())
+	if err == nil && len(keys) == 0 {
+		return nil, trust.ErrNoSigningKeys
+	}
+	return keys, err
 }
