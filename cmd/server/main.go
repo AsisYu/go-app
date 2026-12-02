@@ -57,7 +57,6 @@ type server struct {
 
 type sessionState struct {
 	SID        string
-	Pair       *session.Pair
 	SessionKey []byte // 会话密钥：用于加密向该客户端下发的数据
 	Caps       map[string]bool
 	BuildID    string
@@ -170,15 +169,17 @@ func randomAdminToken() string {
 }
 
 func (s *server) handlePubKey(w http.ResponseWriter, r *http.Request) {
-	// /pubkey 是诊断端点：只供运维核对当前 active 签名公钥，不参与客户端
-	// 信任建立。客户端信任根必须预置（见 app-client 的 APP_TRUST_ROOT）。
-	e, err := s.signing.Active()
-	if err != nil {
-		writeJSON(w, 503, map[string]string{"error": "no active signing key"})
-		return
+	// /pubkey 返回租约签发公钥 + 当前加密密钥代：客户端用它验签租约并做
+	// key_version 绑定。信任建立走 /trust/root + /signing/keys，与此端点无关。
+	active, err := s.keys.Active(encryptionKID, time.Now())
+	kv := 0
+	if err == nil {
+		kv = int(active.Epoch)
 	}
-	pub := ed25519.PrivateKey(e.Key).Public().(ed25519.PublicKey)
-	writeJSON(w, 200, map[string]string{"public_key": base64.RawURLEncoding.EncodeToString(pub)})
+	writeJSON(w, 200, map[string]any{
+		"public_key":  s.signer.PublicKeyB64(),
+		"key_version": kv,
+	})
 }
 
 func (s *server) handleKeys(w http.ResponseWriter, r *http.Request) {
@@ -335,14 +336,15 @@ func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 双方各自算出会话密钥，不经过网络
-	// 注意：这里用固定盐以让客户端重现；生产环境应把盐放进响应且参与 AAD
-	sessKey, err := session.DeriveSessionDeterministic(srvPair.Private(), clientPub,
-		[]byte("nvjs-session-v1"), "request")
-	if err != nil {
-		writeJSON(w, 400, map[string]string{"error": "ecdh failed"})
+	// 每次会话生成随机盐，替代 demo 的固定盐。盐随签名的租约下发给客户端。
+	salt := make([]byte, lease.SaltLen)
+	if _, err := rand.Read(salt); err != nil {
+		writeJSON(w, 500, map[string]string{"error": "salt failed"})
 		return
 	}
+
+	// 会话标识由设备 + 客户端临时公钥派生，两端各自算出同一个值。
+	sid := lease.SubjectHash(req.DeviceID + req.ClientPub)
 
 	// 关键：binding 必须由服务端权威决定，不能采信客户端传入值。
 	// 客户端说「我绑在 srv-a」只是请求，服务端查自己的业务状态后
@@ -353,15 +355,35 @@ func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 服务端用自己私钥 + 客户端公钥算出共享秘密，双方各自算出、不经过网络。
+	shared, err := srvPair.DeriveShared(clientPub)
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": "ecdh failed"})
+		return
+	}
+	// 身份信息把密钥派生绑定到构建/服务器/组件/会话，跨上下文无法互解。
+	keys, err := session.DeriveTranscriptKeys(shared, salt, session.Info{
+		BuildID:     req.BuildID,
+		ServerID:    boundServer,
+		ComponentID: "app",
+		SessionID:   sid,
+	})
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": "derive failed"})
+		return
+	}
+
 	g := lease.Grant{
 		BuildID:       req.BuildID,
 		ClientVersion: req.ClientVer,
 		Subject:       lease.SubjectHash(req.Subject),
 		DeviceID:      req.DeviceID,
-		BindServer:    boundServer,
+		ServerID:      boundServer,
+		Session:       sid,
 		KeyVersion:    int(active.Epoch),
-		// 把服务端临时公钥编码进租约，客户端验签后即可使用
-		EphemeralPub: base64.RawURLEncoding.EncodeToString(srvPair.Public[:]),
+		// 服务端临时公钥与派生盐都编码进租约，客户端验签后即可使用。
+		EphemeralPub: srvPair.Public[:],
+		Salt:         salt,
 		Capabilities: req.Capabilities,
 	}
 	signed, err := s.signer.Issue(g, now)
@@ -370,7 +392,6 @@ func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sid := lease.SubjectHash(req.DeviceID + req.ClientPub)
 	caps := make(map[string]bool, len(req.Capabilities))
 	for _, c := range req.Capabilities {
 		caps[c] = true
@@ -379,8 +400,7 @@ func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.sessions[sid] = &sessionState{
 		SID:        sid,
-		Pair:       srvPair,
-		SessionKey: sessKey,
+		SessionKey: keys.Enc,
 		Caps:       caps,
 		BuildID:    req.BuildID,
 		ExpiresAt:  now.Add(900 * time.Second),

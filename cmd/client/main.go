@@ -33,14 +33,15 @@ func main() {
 	version := flag.String("version", "1.0.0", "客户端版本")
 	flag.Parse()
 
-	// 1. 取服务端公钥
+	// 1. 取服务端公钥与当前密钥代
 	pub := must(httpGetJSON(*base+"/pubkey", nil))
 	pubKey := pub["public_key"].(string)
+	keyVersion := int(pub["key_version"].(float64))
 	verifier, err := lease.NewVerifierB64(pubKey)
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("[1] 服务端公钥: %s...\n", pubKey[:16])
+	fmt.Printf("[1] 服务端公钥: %s... key_version=%d\n", pubKey[:16], keyVersion)
 
 	// 2. 生成本次会话的一次性密钥对 —— 私钥永不出本进程
 	pair, err := session.NewEphemeralPair()
@@ -48,6 +49,7 @@ func main() {
 		log.Fatal(err)
 	}
 	clientPub := base64.RawURLEncoding.EncodeToString(pair.Public[:])
+	sid := lease.SubjectHash(*device + clientPub)
 	fmt.Printf("[2] 客户端临时公钥: %s...\n", clientPub[:16])
 
 	// 3. 请求租约
@@ -75,11 +77,18 @@ func main() {
 	if err := json.Unmarshal(raw, &signed); err != nil {
 		log.Fatal(err)
 	}
+	// 响应里的 server_pub 未签名，用它作为期望值交叉核对租约内的临时公钥。
+	srvPubRaw, err := base64.RawURLEncoding.DecodeString(resp["server_pub"].(string))
+	if err != nil {
+		log.Fatal(err)
+	}
 	grant, err := verifier.Verify(signed, lease.Expect{
 		DeviceID:      *device,
-		BindServer:    *bind,
+		ServerID:      *bind,
 		BuildID:       *build,
-		ClientVersion: *version,
+		Session:       sid,
+		KeyVersion:    keyVersion,
+		EphemeralPub:  srvPubRaw,
 	}, time.Now())
 	if err != nil {
 		log.Fatalf("[4] 租约校验失败: %v", err)
@@ -88,21 +97,26 @@ func main() {
 		grant.Subject[:12], grant.KeyVersion,
 		time.Unix(grant.NotAfter, 0).Format("15:04:05"))
 
-	// 5. 用 ECDH 派生会话密钥（与服务端算出同一个值，未经过网络）
-	srvPubRaw, err := base64.RawURLEncoding.DecodeString(grant.EphemeralPub)
+	// 5. 用 ECDH 派生会话密钥族（与服务端算出同一个值，未经过网络）
+	shared, err := pair.DeriveShared(grant.EphemeralPub)
 	if err != nil {
 		log.Fatal(err)
 	}
-	sessKey, err := session.DeriveSessionDeterministic(pair.Private(), srvPubRaw,
-		[]byte("nvjs-session-v1"), "request") // 与服务端约定的固定盐
+	keys, err := session.DeriveTranscriptKeys(shared, grant.Salt, session.Info{
+		BuildID:     *build,
+		ServerID:    *bind,
+		ComponentID: "app",
+		SessionID:   sid,
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
+	sessKey := keys.Enc
 	sessKeyB64 := base64.RawURLEncoding.EncodeToString(sessKey)
 	fmt.Printf("[5] 会话密钥派生完成: %s...（双方各自算出，未传输）\n", sessKeyB64[:16])
 
 	// 6. 向服务端请求下发（服务端用会话密钥加密）
-	sid, _ := resp["session_id"].(string)
+	// 会话标识在本地已算出，且已通过租约的 Session 绑定校验。
 	dl, status, err := httpPostJSON(*base+"/bundle", map[string]any{"session_id": sid})
 	if err != nil {
 		log.Fatalf("[6] 下发请求失败: %v", err)

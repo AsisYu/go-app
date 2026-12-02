@@ -61,9 +61,12 @@ docs/                技术文档
 本实现的密钥全部运行时获取、用完即擦。
 
 ```go
-pair, _ := session.NewEphemeralPair()          // 一次性私钥，不落盘
-sessKey, _ := session.DeriveSession(pair.Private(), peerPub, salt, "ctx")
-// 用完 wipe(sessKey)
+pair, _ := session.NewEphemeralPair()              // 一次性私钥，不落盘
+shared, _ := pair.DeriveShared(peerPub)            // X25519 ECDH，拒绝全零
+keys, _ := session.DeriveTranscriptKeys(shared, salt, session.Info{
+    BuildID: build, ServerID: server, ComponentID: comp, SessionID: sid,
+})
+sessKey := keys.Enc                                 // K_enc，用完 wipe(sessKey)
 ```
 
 ## 技术文档摘要
