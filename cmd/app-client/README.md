@@ -30,6 +30,7 @@ app-client-linux -server http://127.0.0.1:8443 -card netcraft_xxx
 | `-card` | 卡密（或用环境变量 `APP_CARD`） |
 | `-device` | 设备 ID，留空自动生成 |
 | `-script` | 要执行的脚本名，默认 `chat.js` |
+| `-maxmem` | 限制进程地址空间上限（MiB，0=不限制；仅 Linux 生效） |
 | `-v` | 详细日志 |
 | `-version` | 显示版本 |
 
@@ -81,3 +82,14 @@ $ strings app-client.exe | grep -c "scan_region"
 ```
 
 **这是这套架构最大的价值：客户端一次分发，业务随时更新。**
+
+## 内存边界
+
+goja 引擎**没有硬堆上限**。输入源码有 4 MiB 上限、宿主参数/日志有长度上限、调用栈有深度上限，但这都不是内存隔离：脚本仍可能通过大数组等方式耗尽内存。
+
+- 在 Linux 上可用 `-maxmem <MiB>` 设置 `RLIMIT_AS` 地址空间上限，作为内存炸弹的粗粒度兜底；
+- 触顶后通常是分配失败导致进程终止，而不是一个可恢复的拒绝错误；
+- Windows 下该参数不生效，应改用 Job Object 或独立进程 + cgroup/内存配额。
+
+**本客户端不宣称已做内存隔离。** 要真正隔离，请把每次执行放进独立 OS 进程并设置 `RLIMIT_AS` 或内存 cgroup。
+

@@ -10,11 +10,11 @@
 //
 // 设计约束（从 PyArmor 的失败中反推）：
 //
-//	1. 敏感数据不在磁盘上以明文存在
-//	2. 解密密钥不常驻进程，取用后立即擦除
-//	3. 不引入可识别的归档 magic（PyInstaller 的 MEI cookie 就是靶子）
-//	4. 保护粒度是「整份载荷」而非「单个模块」
-//	5. 加壳产物必须能自校验，篡改即拒绝启动
+//  1. 敏感数据不在磁盘上以明文存在
+//  2. 解密密钥不常驻进程，取用后立即擦除
+//  3. 不引入可识别的归档 magic（PyInstaller 的 MEI cookie 就是靶子）
+//  4. 保护粒度是「整份载荷」而非「单个模块」
+//  5. 加壳产物必须能自校验，篡改即拒绝启动
 package protect
 
 import (
@@ -25,12 +25,16 @@ import (
 
 // 保护相关错误。调用方据此区分「数据损坏」与「授权失败」。
 var (
-	ErrKeyUnavailable = errors.New("protect: key service unreachable")
-	ErrKeyDenied      = errors.New("protect: key request denied")
-	ErrDecrypt        = errors.New("protect: payload decryption failed")
-	ErrIntegrity      = errors.New("protect: payload integrity mismatch")
-	ErrVMUnsupported  = errors.New("protect: vm opcode unsupported")
-	ErrLicenseExpired = errors.New("protect: license expired")
+	ErrKeyUnavailable     = errors.New("protect: key service unreachable")
+	ErrKeyDenied          = errors.New("protect: key request denied")
+	ErrDecrypt            = errors.New("protect: payload decryption failed")
+	ErrIntegrity          = errors.New("protect: payload integrity mismatch")
+	ErrVMUnsupported      = errors.New("protect: vm opcode unsupported")
+	ErrLicenseExpired     = errors.New("protect: license expired")
+	ErrProtectionDisabled = errors.New("protect: protection layer disabled")
+	ErrNoDecryptor        = errors.New("protect: decryptor not configured")
+	ErrNoKeySource        = errors.New("protect: key source not configured")
+	ErrNoVM               = errors.New("protect: vm not configured")
 )
 
 // Payload 是一份受保护的载荷。它可以是脚本、配置、任意字节。
@@ -165,8 +169,6 @@ type Options struct {
 	KeyRef string `json:"key_ref"`
 	// VMOpcodes 指定 VM 指令集版本，用于产物与解释器匹配。
 	VMOpcodes string `json:"vm_opcodes"`
-	// Strict 为 true 时，任一保护环节失败即拒绝启动（推荐）。
-	Strict bool `json:"strict"`
 }
 
 // DefaultOptions 返回一套合理默认值：A 开、B 开到 1 档、严格模式。
@@ -176,6 +178,5 @@ func DefaultOptions() Options {
 		EnableB:   true,
 		VMLevel:   1,
 		VMOpcodes: "nvvm-v1",
-		Strict:    true,
 	}
 }

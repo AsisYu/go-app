@@ -9,8 +9,10 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -24,8 +26,8 @@ import (
 	"sync"
 	"time"
 
+	envelopev2 "github.com/AsisYu/go-app/pkg/envelope/v2"
 	"github.com/AsisYu/go-app/pkg/lease"
-	protoa "github.com/AsisYu/go-app/pkg/protect/a"
 )
 
 type server struct {
@@ -33,22 +35,16 @@ type server struct {
 	signer    *lease.Signer
 	master    []byte
 	scriptDir string
-	activeKey *protoa.Encryptor
+
+	signingPriv   ed25519.PrivateKey
+	programSealer *envelopev2.Sealer
+	programNonces *memNonceStore
 
 	// adminToken 保护返回密钥本体的管理端点（如 /program/key）。
 	adminToken string
 
-	// 已下发的载荷摘要，防冒认换密钥
-	issued map[string]issuedProgram
-
 	// 简单的卡密表（真实实现应存数据库）
 	cards map[string]cardInfo
-}
-
-type issuedProgram struct {
-	Cipher []byte
-	KeyRef string
-	Expiry int64
 }
 
 type cardInfo struct {
@@ -96,16 +92,25 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	signingPriv := ed25519.NewKeyFromSeed(seed)
 	pub := signer.PublicKey()
 
+	programNonces := newMemNonceStore()
+	programSealer, err := envelopev2.NewSealer(signingPriv, master)
+	if err != nil {
+		log.Fatal(err)
+	}
+	programSealer = programSealer.WithNonceStore(programNonces)
+
 	s := &server{
-		signer:     signer,
-		master:     master,
-		scriptDir:  *scriptDir,
-		activeKey:  protoa.New(),
-		adminToken: adminToken,
-		issued:     map[string]issuedProgram{},
-		cards:      map[string]cardInfo{},
+		signer:        signer,
+		master:        master,
+		scriptDir:     *scriptDir,
+		signingPriv:   signingPriv,
+		programSealer: programSealer,
+		programNonces: programNonces,
+		adminToken:    adminToken,
+		cards:         map[string]cardInfo{},
 	}
 
 	// 卡密
@@ -245,15 +250,25 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ScriptName string `json:"script_name"`
-		DeviceID   string `json:"device_id"`
+		ScriptName string   `json:"script_name"`
+		DeviceID   string   `json:"device_id"`
+		BuildID    string   `json:"build_id"`
+		Nonce      string   `json:"nonce"`
+		Caps       []string `json:"caps"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "bad request"})
+		return
+	}
+	if req.DeviceID == "" || req.Nonce == "" {
+		writeJSON(w, 400, map[string]string{"error": "missing fields"})
 		return
 	}
 	if req.ScriptName == "" {
 		req.ScriptName = "chat.js"
+	}
+	if req.BuildID == "" {
+		req.BuildID = "local"
 	}
 
 	// 防路径穿越
@@ -265,37 +280,51 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	keyRef := "app/" + clean
-	packed, err := s.activeKey.PackWith(s.master, src, keyRef, nil)
+	now := time.Now()
+	sid := lease.SubjectHash(req.DeviceID + req.Nonce)
+	capsDigest := sha256.Sum256([]byte(strings.Join(req.Caps, "\x00")))
+	ctx := envelopev2.Context{
+		SigningKID:   s.signer.PublicKey(),
+		KeyKID:       []byte(appProgramKeyID),
+		KeyEpoch:     1,
+		BuildID:      req.BuildID,
+		ServerID:     "server-a",
+		ComponentID:  "app",
+		ArtifactID:   clean,
+		SessionID:    sid,
+		DeviceIDHash: []byte(lease.SubjectHash(req.DeviceID)),
+		IssuedAt:     uint64(now.Unix()),
+		NotAfter:     uint64(now.Add(10 * time.Minute).Unix()),
+		Seq:          1,
+		PayloadKind:  "script",
+		EngineID:     "goja/es",
+		VMOpcodes:    1,
+		CapsDigest:   capsDigest[:],
+	}
+
+	s.mu.RLock()
+	sealer := s.programSealer
+	s.mu.RUnlock()
+	if sealer == nil {
+		writeJSON(w, 503, map[string]string{"error": "no program sealer"})
+		return
+	}
+	blob, err := sealer.Seal(r.Context(), src, ctx)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	sig := s.signer.SignRaw(packed.Cipher)
 
-	sid := randomID()
-	s.mu.Lock()
-	s.issued[sid] = issuedProgram{
-		Cipher: packed.Cipher,
-		KeyRef: packed.KeyRef,
-		Expiry: time.Now().Add(10 * time.Minute).Unix(),
-	}
-	s.mu.Unlock()
-
-	fmt.Printf("[下发] %s: %d 字节明文 → %d 字节密文\n", clean, len(src), len(packed.Cipher))
+	fmt.Printf("[下发] %s: %d 字节明文 -> envelope %d 字节\n", clean, len(src), len(blob))
 
 	writeJSON(w, 200, map[string]any{
-		"payload":    base64.RawURLEncoding.EncodeToString(packed.Cipher),
-		"signature":  base64.RawURLEncoding.EncodeToString(sig),
-		"key_ref":    packed.KeyRef,
-		"not_after":  time.Now().Add(10 * time.Minute).Unix(),
-		"session_id": sid,
-		"script":     clean,
+		"envelope": base64.RawURLEncoding.EncodeToString(blob),
+		"script":   clean,
 	})
 }
 
 // ────────────────────────────────────────────────────────
-// /program/key — 下发解密密钥
+// /program/key — 下发解密密钥（envelope/v2 KeyResolver）
 // ────────────────────────────────────────────────────────
 
 func (s *server) handleProgramKey(w http.ResponseWriter, r *http.Request) {
@@ -308,35 +337,25 @@ func (s *server) handleProgramKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Payload string `json:"payload"`
-		KeyRef  string `json:"key_ref"`
+		KeyKID   string `json:"key_kid"`
+		KeyEpoch uint64 `json:"key_epoch"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "bad request"})
 		return
 	}
-	want, _ := base64.RawURLEncoding.DecodeString(req.Payload)
-
-	s.mu.RLock()
-	found := false
-	for _, p := range s.issued {
-		if p.KeyRef == req.KeyRef && string(p.Cipher) == string(want) {
-			found = true
-			break
-		}
-	}
-	s.mu.RUnlock()
-
-	if !found {
-		fmt.Printf("[拒绝] 载荷不是本服务器签发的\n")
-		writeJSON(w, 403, map[string]string{"error": "payload not issued by this server"})
+	if req.KeyKID != appProgramKeyID || req.KeyEpoch != 1 {
+		writeJSON(w, 404, map[string]string{"error": "unknown key"})
 		return
 	}
 
 	writeJSON(w, 200, map[string]any{
-		"key": base64.RawURLEncoding.EncodeToString(s.master),
+		"key":   base64.RawURLEncoding.EncodeToString(s.master),
+		"state": "active",
 	})
 }
+
+const appProgramKeyID = "app-v1"
 
 // ────────────────────────────────────────────────────────
 // /report — 接收客户端上报
@@ -418,4 +437,26 @@ func splitComma(s string) []string {
 		out = append(out, cur)
 	}
 	return out
+}
+
+// memNonceStore 是 envelope/v2 的进程内 nonce 唯一性实现。生产环境应换
+// 成跨实例持久化存储（T03）。
+type memNonceStore struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+func newMemNonceStore() *memNonceStore {
+	return &memNonceStore{seen: make(map[string]bool)}
+}
+
+func (m *memNonceStore) Reserve(_ context.Context, id envelopev2.ReplayIdentity, nonce []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := string(id.KeyKID) + "/" + fmt.Sprint(id.KeyEpoch) + "/" + id.SessionID + "/" + string(nonce)
+	if m.seen[k] {
+		return envelopev2.ErrNonce
+	}
+	m.seen[k] = true
+	return nil
 }

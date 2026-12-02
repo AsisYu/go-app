@@ -200,10 +200,37 @@ type header struct {
 
 // VerifiedPayload is the authenticated plaintext plus the header that bound
 // it.  All header byte slices are copies, not aliases of the input blob.
+//
+// plaintext and header are unexported so an authenticated payload cannot be
+// mutated through its public surface once it leaves VerifyAndOpen: the only
+// way to read them is through the copy-returning accessors below, so changing
+// the returned slice/fields never changes what the runtime will execute.  The
+// unexported verified flag is set only by VerifyAndOpen after signature
+// verification and AEAD open both succeed, so a struct literal built outside
+// this package can never forge an executable payload.
 type VerifiedPayload struct {
-	Plaintext []byte
-	Header    Context
+	plaintext []byte
+	header    Context
+	verified  bool
 }
+
+// Plaintext returns a deep copy of the authenticated plaintext.  Mutating the
+// returned slice has no effect on the payload.
+func (p VerifiedPayload) Plaintext() []byte {
+	return append([]byte(nil), p.plaintext...)
+}
+
+// Header returns a deep copy of the header that bound the plaintext.  The
+// returned Context's byte slices are fresh copies; mutating them has no effect
+// on the payload.
+func (p VerifiedPayload) Header() Context {
+	return cloneContext(p.header)
+}
+
+// Authenticated reports whether this payload was produced by VerifyAndOpen
+// (signature verified and AEAD open succeeded).  A VerifiedPayload constructed
+// by hand outside this package always reports false.
+func (p VerifiedPayload) Authenticated() bool { return p.verified }
 
 // ---- sealing ----
 
@@ -465,7 +492,7 @@ func (v *Verifier) VerifyAndOpen(ctx context.Context, blob []byte) (VerifiedPayl
 		return zero, fmt.Errorf("%w: commit: %v", ErrReplay, err)
 	}
 
-	return VerifiedPayload{Plaintext: pt, Header: cloneContext(h.ctx)}, nil
+	return VerifiedPayload{plaintext: pt, header: cloneContext(h.ctx), verified: true}, nil
 }
 
 // ---- framing ----

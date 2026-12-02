@@ -1,29 +1,17 @@
 // Package protect 的 Loader：把 A 与 B 串起来的运行时入口。
-//
-// 这个文件是二次开发的主要接入点。典型用法：
-//
-//	loader := protect.NewLoader(protect.LoaderConfig{
-//	    Decryptor: a.New(),
-//	    KeySource: transport.NewHTTPSource(url, dev, build),
-//	    VM:        b1.New(),
-//	    Options:   protect.DefaultOptions(),
-//	})
-//	plain, err := loader.Load(ctx, payload)   // A 维度：解密
-//	err = loader.Run(ctx, plain, env)         // B 维度：执行
 package protect
 
 import (
 	"context"
-	"fmt"
 )
 
 // LoaderConfig 收敛 Loader 的依赖。
 type LoaderConfig struct {
-	// Decryptor 是 A 维度实现。Options.EnableA 为 false 时可为 nil。
+	// Decryptor 是 A 维度实现。EnableA 为 true 时必填。
 	Decryptor Decryptor
-	// KeySource 是密钥来源。Options.EnableA 为 false 时可为 nil。
+	// KeySource 是密钥来源。EnableA 为 true 时必填。
 	KeySource KeySource
-	// VM 是 B 维度实现。Options.EnableB 为 false 时可为 nil。
+	// VM 是 B 维度实现。EnableB 为 true 时必填。
 	VM VM
 	// Options 是保护开关。
 	Options Options
@@ -41,21 +29,16 @@ func NewLoader(cfg LoaderConfig) *Loader {
 
 // Load 解密载荷。返回的明文由调用方负责在用完后擦除。
 //
-// 流程：
-//  1. 校验配置（严格模式下缺依赖直接报错）
-//  2. 向 KeySource 索取密钥
-//  3. Decryptor 解密并校验 Digest
-//  4. 擦除密钥
+// 不再存在 EnableA=false 返回明文的降级路径；关闭 A 会直接报错。
 func (l *Loader) Load(ctx context.Context, p Payload) ([]byte, error) {
 	if !l.cfg.Options.EnableA {
-		// A 关闭：载荷本身就是明文，仅校验 Digest
-		return append([]byte(nil), p.Cipher...), nil
+		return nil, ErrProtectionDisabled
 	}
 	if l.cfg.Decryptor == nil {
-		return nil, fmt.Errorf("protect: decryptor not configured")
+		return nil, ErrNoDecryptor
 	}
 	if l.cfg.KeySource == nil {
-		return nil, fmt.Errorf("protect: key source not configured")
+		return nil, ErrNoKeySource
 	}
 
 	key, err := l.cfg.KeySource.Fetch(ctx, p)
@@ -68,12 +51,14 @@ func (l *Loader) Load(ctx context.Context, p Payload) ([]byte, error) {
 }
 
 // Run 执行已解密的载荷。若发生过解密，调用方应传递 Load 的返回值。
+//
+// EnableB=false 不再是“静默不执行”，而是返回 ErrProtectionDisabled。
 func (l *Loader) Run(ctx context.Context, code []byte, env Environment) error {
 	if !l.cfg.Options.EnableB {
-		return nil // B 关闭：载荷不需执行（例如只是数据）
+		return ErrProtectionDisabled
 	}
 	if l.cfg.VM == nil {
-		return fmt.Errorf("protect: vm not configured")
+		return ErrNoVM
 	}
 	return l.cfg.VM.Run(ctx, code, env)
 }
@@ -103,7 +88,18 @@ func (l *Loader) Description() string {
 	if l.cfg.Options.EnableB && l.cfg.VM != nil {
 		parts = append(parts, "B:"+l.cfg.VM.Name())
 	}
-	return fmt.Sprintf("protect[%v]", parts)
+	return "protect[" + join(parts, ",") + "]"
+}
+
+func join(parts []string, sep string) string {
+	out := ""
+	for i, p := range parts {
+		if i > 0 {
+			out += sep
+		}
+		out += p
+	}
+	return out
 }
 
 func wipe(b []byte) {
