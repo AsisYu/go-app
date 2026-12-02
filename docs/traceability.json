@@ -3,9 +3,9 @@
   "generated_at": "2026-12-02",
   "baseline": {
     "branch": "main",
-    "commit": "2c684d6",
-    "merged_prs": [1, 2, 3, 4],
-    "open_prs": [5, 6]
+    "commit": "e0cc361",
+    "merged_prs": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+    "open_prs": []
   },
   "spec": "goapp 加密信封保护框架规划 Spec v1.0",
   "status_legend": {
@@ -267,19 +267,23 @@
     {
       "id": "T04",
       "title": "运行时硬化（只接受 VerifiedPayload、删除旁路、HostBridge 白名单）",
-      "status": "open",
+      "status": "merged",
       "pr": 5,
-      "notes": "未合入；合入前执行链路仍未收口到 envelope/v2。"
+      "commit": "5f8cbf4"
     },
     {
       "id": "T05",
       "title": "清理现状缺口（签名作用域、decrypt-only 执行语义、NonceStore 接线、demo 密钥投递）",
-      "status": "pending"
+      "status": "merged",
+      "pr": 11,
+      "commit": "d9389ad"
     },
     {
       "id": "T07",
       "title": "lease/session canonical 化与真实会话派生",
-      "status": "pending"
+      "status": "merged",
+      "pr": 9,
+      "commit": "77bae4e"
     }
   ],
   "gaps": [

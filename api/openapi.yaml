@@ -1,0 +1,2514 @@
+openapi: 3.1.0
+
+info:
+  title: goapp API (P0)
+  version: 0.1.0
+  description: |
+    goapp 服务端的唯一 HTTP 契约，覆盖客户端面与 Web 管理面（admin / agent）。
+
+    - 客户端面：`/health`、`/pubkey`、`/signing/keys`、`/api/v4/*`、`/program`、`/report`。
+    - Web 管理面：`/api/v1/*`，使用 `__Host-sid` Cookie 会话与 `X-CSRF-Token` 双提交 CSRF。
+
+    本文件是 Go（`oapi-codegen`）与 TypeScript（`openapi-typescript`）生成的唯一来源。
+    Envelope v2（EV2）的线格式见 `docs/protocol/envelope-v2.md`，在本契约中只以
+    opaque base64 string 出现，不描述其内部结构。
+  contact:
+    name: goapp
+
+servers:
+  - url: /
+    description: |
+      同源占位。生产由 Caddy/Nginx 在同域下路由：`/` → Web dist，`/api/v1/*` → 管理面，
+      `/api/v4/*`、`/program`、`/report`、`/pubkey`、`/signing/keys` → 客户端面
+      （见 `docs/design/architecture.md` §7）。
+
+tags:
+  - name: client-v4
+    description: 客户端协议面（公开密钥、公告、卡密验证、内容下发、上报）。
+  - name: web-auth
+    description: Web 登录、MFA、邀请激活与当前会话。
+  - name: admin
+    description: 管理端；需要 admin 角色与对应权限码。
+  - name: agent
+    description: 代理端；对象级隔离，跨账号访问返回 404。
+
+security: []
+
+paths:
+  /health:
+    get:
+      tags: [client-v4]
+      operationId: getHealth
+      summary: 存活与就绪探针
+      security: []
+      responses:
+        '200':
+          description: 服务可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /pubkey:
+    get:
+      tags: [client-v4]
+      operationId: getPublicKeys
+      summary: 获取公开密钥集合
+      description: |
+        返回可公开的签名/加密公钥及状态。客户端用它校验公告与信封的来源；
+        密钥状态为 `decrypt_only` 时只能解密旧 epoch，`revoked` 时拒绝。
+      security: []
+      responses:
+        '200':
+          description: 公钥集合
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicKeyList'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /signing/keys:
+    get:
+      tags: [client-v4]
+      operationId: getSigningKeys
+      summary: 获取已签名的签名密钥清单
+      description: |
+        返回签名密钥清单及清单签名，供客户端验证信任链（`pkg/trust`）。
+        清单过期或签名失败时客户端必须停机，不得降级。
+      security: []
+      responses:
+        '200':
+          description: 已签名清单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KeyManifest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v4/notice:
+    get:
+      tags: [client-v4]
+      operationId: getClientNoticeFeed
+      summary: 拉取客户端公告签名 feed
+      description: |
+        未认证时只返回全局/构建级公告；携带 `clientSession` 时，服务端只返回命中该会话的
+        最小集合（P0 仅全局/构建级，定向公告为 P1）。响应必须验签；失败不展示、不降级、
+        清缓存并上报。客户端必须拒绝低于本地 `generation` 的回退。
+
+        `304 Not Modified` 表示 feed 未变化，客户端仍须校验本地缓存签名与有效期。
+      security:
+        - {}
+        - clientSession: []
+      parameters:
+        - name: build_id
+          in: query
+          required: false
+          description: 客户端构建标识；用于匹配构建级公告与最低支持版本。
+          schema:
+            type: string
+        - name: If-None-Match
+          in: header
+          required: false
+          description: 上次响应的 ETag。
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 签名 feed
+          headers:
+            ETag:
+              description: feed 版本标识；可直接回传为 If-None-Match。
+              schema:
+                type: string
+            Cache-Control:
+              description: 缓存策略（含 cache_ttl 语义）。
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientNoticeFeed'
+        '304':
+          description: feed 未变化
+          headers:
+            ETag:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v4/verify:
+    post:
+      tags: [client-v4]
+      operationId: verifyClientCard
+      summary: 卡密 + 设备指纹验证并签发会话
+      description: |
+        首次验证时绑定设备；否则按稳定组件组合精确匹配。服务端校验卡密状态、设备匹配、
+        构建支持、黑名单与限流，成功后签发 15 分钟租约和一次性会话密钥。
+
+        失败对外统一 `INVALID_CREDENTIAL`，不泄露具体原因；构建低于最低支持版本返回
+        `CLIENT_UNSUPPORTED`，命中黑名单返回 `BLOCKED`。该接口失败必须 fail-closed。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyRequest'
+      responses:
+        '200':
+          description: 验证成功，租约已签发
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VerifyResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '426':
+          $ref: '#/components/responses/UnsupportedBuild'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /program:
+    post:
+      tags: [client-v4]
+      operationId: fetchProgram
+      summary: 拉取 EV2 内容信封
+      description: |
+        只接受有效 `clientSession`。服务端校验制品权益、`build_id`、`component`、
+        `caps ⊆ 会话授权`，并分配持久化递增的 `seq`。返回的信封是 opaque base64，
+        线格式不在本契约内。
+
+        验证失败（签名、AEAD、作用域、密钥状态、重放、载荷）必须拒绝，不执行、不降级。
+      security:
+        - clientSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProgramRequest'
+      responses:
+        '200':
+          description: 已签发的 EV2 信封
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProgramResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '426':
+          $ref: '#/components/responses/UnsupportedBuild'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /report:
+    post:
+      tags: [client-v4]
+      operationId: submitReports
+      summary: 批量上报客户端事件
+      description: |
+        必须携带 `clientSession` 会话证明。服务端按 `event_id` 唯一约束去重，重复事件
+        计入 `duplicates` 而不是报错。客户端离线队列有界，超限丢最旧并计数。
+      security:
+        - clientSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReportBatchRequest'
+      responses:
+        '202':
+          description: 批次已接收（含去重结果）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportBatchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/auth/login:
+    post:
+      tags: [web-auth]
+      operationId: login
+      summary: 口令登录（第一段）
+      description: |
+        口令用 Argon2id 校验；账号不存在与口令错误在响应、状态码、耗时上不可区分。
+        流程由 `next_action` 表达：`authenticated`、`mfa_required`（带 `challenge_id`）
+        或 `bind_mfa`（受限会话，只能访问 MFA 绑定与 `/auth/me`）。
+
+        连续失败 5 次延迟 30 秒，10 次冻结 15 分钟并告警；冻结返回 423 与
+        `ACCOUNT_LOCKED`，`locked_until` 只出现在错误 `details`。不返回剩余尝试次数。
+        登录成功设置 `__Host-sid`；登录、MFA 完成、权限变化后轮换 sid。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+      responses:
+        '200':
+          description: 登录结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/auth/mfa/verify:
+    post:
+      tags: [web-auth]
+      operationId: verifyMfaChallenge
+      summary: 校验 MFA 挑战（第二段）
+      description: |
+        使用登录返回的 `challenge_id` 与 TOTP 码完成第二段验证。成功后建立完整会话并
+        轮换 `__Host-sid`。挑战过期返回 `STALE`，校验失败返回 `MFA_INVALID`；
+        达阈值转 `ACCOUNT_LOCKED`。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MfaVerifyRequest'
+      responses:
+        '200':
+          description: 验证成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '423':
+          $ref: '#/components/responses/Locked'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/mfa/bind/begin:
+    post:
+      tags: [web-auth]
+      operationId: beginMfaBinding
+      summary: 开始 TOTP 首绑
+      description: |
+        由受限会话（登录返回 `bind_mfa`）调用。返回一次性 TOTP secret 与 otpauth URI；
+        secret 只在此响应出现，不得记录日志。绑定完成前只允许访问本组接口与 `/auth/me`。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: 绑定材料
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MfaBindBeginResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/mfa/bind/confirm:
+    post:
+      tags: [web-auth]
+      operationId: confirmMfaBinding
+      summary: 确认 TOTP 首绑
+      description: |
+        校验用户输入的 TOTP 码并完成绑定；成功后受限会话升级为完整会话并轮换 sid。
+        错误码 `MFA_INVALID`；绑定材料过期返回 `STALE`。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MfaBindConfirmRequest'
+      responses:
+        '200':
+          description: 绑定完成
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/invitations/accept:
+    post:
+      tags: [web-auth]
+      operationId: acceptInvitation
+      summary: 接受代理邀请并激活账号
+      description: |
+        一次性邀请码只存哈希、24 小时过期。代理在此设置口令；激活后邀请码立即作废并审计。
+        邀请码不存在、已使用或过期统一返回 404/410（不泄露账号细节）。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InvitationAcceptRequest'
+      responses:
+        '200':
+          description: 激活成功并建立会话
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '410':
+          $ref: '#/components/responses/Gone'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/me:
+    get:
+      tags: [web-auth]
+      operationId: getCurrentUser
+      summary: 当前登录用户
+      description: |
+        返回当前用户与下一步流程。完整会话返回 `next_action=authenticated`；
+        未完成 MFA 首绑的受限会话返回 `next_action=bind_mfa`，此时
+        `CurrentUser.permissions` 为空数组，且仅可访问 MFA 绑定接口与 `/auth/me`。
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 当前用户与下一步流程
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/auth/logout:
+    post:
+      tags: [web-auth]
+      operationId: logout
+      summary: 退出登录
+      description: 删除当前 Web 会话并使 `__Host-sid` 失效。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '204':
+          description: 已退出
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/agents:
+    get:
+      tags: [admin]
+      operationId: listAgents
+      summary: 代理列表
+      description: 需要 `agent:manage` 权限。
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [invited, active, disabled]
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 代理分页列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [admin]
+      operationId: createAgent
+      summary: 创建并邀请代理
+      description: |
+        用户名唯一。返回一次性邀请码（只存哈希、24 小时过期），原文只在本次响应出现；
+        邀请码不可再次导出。创建即写入审计。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateAgentRequest'
+      responses:
+        '201':
+          description: 代理已创建，邀请码仅此一次
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateAgentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/agents/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    get:
+      tags: [admin]
+      operationId: getAgent
+      summary: 代理详情
+      description: 需要 `agent:manage` 权限。
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 代理详情
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Agent'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    patch:
+      tags: [admin]
+      operationId: updateAgent
+      summary: 更新代理（停用、重置口令等）
+      description: |
+        停用立即吊销该代理所有 Web 会话，但卡密仍有效；重置口令生成一次性重置码，
+        下次登录强制改密。所有变更写入审计。P0 约定：重置口令复用本 PATCH，通过
+        `reset_password=true` 表达，重置码只在响应中出现一次（未单列端点）。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateAgentRequest'
+      responses:
+        '200':
+          description: 更新结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpdateAgentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/cards/batches:
+    post:
+      tags: [admin]
+      operationId: createCardBatch
+      summary: 生成卡密批次
+      description: |
+        单批上限 5,000。批次与卡密在同一事务创建；卡密原文只在本次响应返回一次，
+        响应丢失则废弃整批并重新生成（P0 不支持二次导出）。列表中只显示掩码与 last4。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCardBatchRequest'
+      responses:
+        '201':
+          description: 批次已生成，卡密原文仅此一次
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateCardBatchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/cards:
+    get:
+      tags: [admin]
+      operationId: listCards
+      summary: 卡密列表（掩码）
+      description: 需要 `card:manage` 权限。只返回掩码与 last4，库中无明文。
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: batch_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: agent_id
+          in: query
+          required: false
+          schema:
+            type: string
+            format: uuid
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [unused, active, expired, revoked]
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 卡密分页列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CardList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/cards/{id}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    post:
+      tags: [admin]
+      operationId: revokeCard
+      summary: 吊销卡密
+      description: 立即拒绝新验证；已签发租约到期失效。写入审计（前后状态）。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RevokeCardRequest'
+      responses:
+        '200':
+          description: 已吊销
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Card'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/cards/{id}/rebind:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    post:
+      tags: [admin]
+      operationId: rebindCard
+      summary: 换绑设备
+      description: |
+        清空当前设备绑定。每卡 30 天最多 1 次；超限需管理员二次确认（`confirm=true`），
+        仍被拒绝时返回 409。换绑写入审计。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RebindCardRequest'
+      responses:
+        '200':
+          description: 换绑结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Card'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/cards/{id}/renew:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    post:
+      tags: [admin]
+      operationId: renewCard
+      summary: 续期卡密
+      description: |
+        延长 `expires_at`；审计前后值。P0 约定：`expires_at` 与 `validity_days`
+        二选一，同时提供时以 `expires_at` 为准（字段未定，取最小实现）。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RenewCardRequest'
+      responses:
+        '200':
+          description: 续期结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Card'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/client-notices:
+    get:
+      tags: [admin]
+      operationId: listClientNotices
+      summary: 客户端公告列表
+      description: 需要 `notice:manage` 权限。
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [draft, published, recalled]
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 公告分页列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientNoticeList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [admin]
+      operationId: createClientNotice
+      summary: 新建客户端公告草稿
+      description: |
+        创建草稿；发布时才生成 revision、全局单调 `generation` 与 `app-notice-v1`
+        签名。`scope=build` 时 `build_id` 必填（P0 约定）。正文只允许纯文本/受限
+        Markdown；下载地址只允许配置的 HTTPS 域。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateClientNoticeRequest'
+      responses:
+        '201':
+          description: 草稿已创建
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientNotice'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/client-notices/{id}/publish:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    post:
+      tags: [admin]
+      operationId: publishClientNotice
+      summary: 发布客户端公告
+      description: |
+        生成新 revision 与全局单调 generation，并用 `app-notice-v1` 独立签名域签整包。
+        已发布公告不原地修改；再次发布生成新 revision 并重新签名。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: 已发布
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientNotice'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/client-notices/{id}/recall:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    post:
+      tags: [admin]
+      operationId: recallClientNotice
+      summary: 撤回客户端公告
+      description: 停止下发；已缓存客户端在 `cache_ttl` 内仍展示，后台提示失效窗口。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: 已撤回
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientNotice'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/internal-notices:
+    get:
+      tags: [admin]
+      operationId: listInternalNotices
+      summary: 代理公告列表
+      description: 需要 `notice:manage` 权限；包含阅读统计。
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [published, recalled]
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 代理公告分页列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalNoticeList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [admin]
+      operationId: createInternalNotice
+      summary: 发布代理公告
+      description: |
+        指定代理或全部代理。`audience_type=agent` 时 `audience_id` 必填（P0 约定）。
+        代理公告不签名，走 Cookie 会话。发布后由 worker 扇出。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateInternalNoticeRequest'
+      responses:
+        '201':
+          description: 已发布
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalNotice'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/artifacts:
+    get:
+      tags: [admin]
+      operationId: listArtifacts
+      summary: 内容制品列表
+      description: 需要 `artifact:manage` 权限。
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [draft, active, revoked]
+        - name: artifact_key
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: component
+          in: query
+          required: false
+          schema:
+            type: string
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 制品分页列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArtifactList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [admin]
+      operationId: createArtifact
+      summary: 登记并上传内容制品
+      description: |
+        上传制品文件并登记元数据；发布后才对新会话下发。服务端计算权威 `sha256`
+        与 `size`，客户端可在表单中提供 `sha256` 做完整性预校验。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file, artifact_key, version, component, capability]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: 制品文件；写入对象存储。
+                artifact_key:
+                  type: string
+                version:
+                  type: string
+                component:
+                  type: string
+                capability:
+                  type: string
+                sha256:
+                  type: string
+                  pattern: '^[a-fA-F0-9]{64}$'
+                  description: 可选的客户端 sha256，用于完整性预校验；服务端计算权威值。
+      responses:
+        '201':
+          description: 已登记
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artifact'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/artifacts/{id}/publish:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    post:
+      tags: [admin]
+      operationId: publishArtifact
+      summary: 发布内容制品
+      description: 状态置为 `active`，新会话请求才可获取；发布后不可原地修改。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: 已发布
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artifact'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/artifacts/{id}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    post:
+      tags: [admin]
+      operationId: revokeArtifact
+      summary: 撤回内容制品
+      description: 停止新下发；已下发信封在有效期内仍可执行。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '200':
+          description: 已撤回
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Artifact'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/admin/audit:
+    get:
+      tags: [admin]
+      operationId: listAuditEvents
+      summary: 查询审计事件
+      description: |
+        需要 `audit:read` 权限。审计只追加写，不可修改；本接口只读。
+        `ip_hash` 为脱敏字段，原始 IP 不返回。
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: actor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: action
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: result
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [success, failure]
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 审计分页列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditEventList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/agent/cards:
+    get:
+      tags: [agent]
+      operationId: listAgentCards
+      summary: 代理本人卡密列表
+      description: 仅返回本人卡密（掩码），跨账号返回 404。需要 `self:view` 权限。
+      security:
+        - cookieAuth: []
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [unused, active, expired, revoked]
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 卡密分页列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentCardList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/agent/notices:
+    get:
+      tags: [agent]
+      operationId: listAgentNotices
+      summary: 代理本人公告
+      description: 仅目标代理可见；跨账号返回 404。含已读状态。
+      security:
+        - cookieAuth: []
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Offset'
+      responses:
+        '200':
+          description: 公告分页列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentNoticeList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/agent/notices/{id}/read:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    post:
+      tags: [agent]
+      operationId: markAgentNoticeRead
+      summary: 标记公告已读
+      description: 已读回执按代理记录；重复标记幂等，仍返回 204。
+      security:
+        - cookieAuth: []
+          csrfHeader: []
+      responses:
+        '204':
+          description: 已标记
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/agent/usage:
+    get:
+      tags: [agent]
+      operationId: getAgentUsage
+      summary: 代理用量与配额
+      description: |
+        P0 返回 `quota`（代理工作台的配额余量）；`daily` 按日统计属于 P1，
+        P0 响应中可能为空数组。端点本身保持在 P0。
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: 用量概览
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentUsage'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: __Host-sid
+      description: |
+        Web 会话 Cookie（HttpOnly / Secure / SameSite=Lax / Path=/）。
+        登录、MFA 完成、权限变化后轮换；强制下线递增 `session_generation`，旧 Cookie 立即失效。
+    csrfHeader:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+      description: |
+        双提交 CSRF。前端从可读 Cookie `__Host-csrf` 取值并放入 `X-CSRF-Token`；
+        所有已认证非 GET 请求同时校验该头与 Origin。
+    clientSession:
+      type: http
+      scheme: bearer
+      description: |
+        `POST /api/v4/verify` 成功签发的一次性会话令牌（15 分钟租约）。
+        仅用于客户端面 `/program` 与 `/report`。
+
+  parameters:
+    IdPath:
+      name: id
+      in: path
+      required: true
+      description: 资源 UUID。
+      schema:
+        type: string
+        format: uuid
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: 每页条数，默认 50，上限 200。
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    Offset:
+      name: offset
+      in: query
+      required: false
+      description: 偏移量，用于分页。
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+
+  responses:
+    BadRequest:
+      description: 请求参数非法。`code` 见 `docs/design/errors.md` 登记表。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: 未认证或凭证无效（`INVALID_CREDENTIAL` / `MFA_REQUIRED` / `STALE`）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: 无权限、跨账号或命中拒绝规则（`FORBIDDEN` / `BLOCKED` / `SCOPE_DENIED` / `KEY_REVOKED`）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: 资源不存在，或跨账号访问被隐藏为 404（`FORBIDDEN` 语义）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: 状态冲突、重放或换绑频次超限（`CONFLICT` 类场景映射到登记表中的 `REPLAY` / `STALE` / `FORBIDDEN`）。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Gone:
+      description: 一次性邀请码已使用或已过期。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Locked:
+      description: 账号登录冻结（`ACCOUNT_LOCKED`）；`locked_until` 仅在错误 `details` 中。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: 超出限流（`RATE_LIMITED`），按 `Retry-After` 退避重试。
+      headers:
+        Retry-After:
+          description: 建议重试等待秒数。
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UnsupportedBuild:
+      description: 构建低于最低支持版本（`CLIENT_UNSUPPORTED`），客户端应展示更新入口。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalError:
+      description: 未预期错误（`INTERNAL`）；响应附 `trace_id` 供排查。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ServiceUnavailable:
+      description: 依赖不可用（`SERVICE_UNAVAILABLE`），如密钥服务、重放库；退避重试。
+      headers:
+        Retry-After:
+          description: 建议重试等待秒数。
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    Error:
+      type: object
+      description: |
+        对外统一错误体。`code` 取值见 `docs/design/errors.md`；不得包含可枚举细节，
+        内部原因只进审计与 trace。
+      required: [code, message, trace_id, retryable]
+      properties:
+        code:
+          type: string
+          description: 对外错误码，如 `INVALID_CREDENTIAL`、`ACCOUNT_LOCKED`、`RATE_LIMITED`。
+          examples: [INVALID_CREDENTIAL]
+        message:
+          type: string
+          description: 面向用户/日志的简要说明，不含敏感原因。
+          examples: [凭证无效]
+        trace_id:
+          type: string
+          description: 请求追踪标识；反馈问题时提供。
+        details:
+          type: object
+          additionalProperties: true
+          description: |
+            可选的结构化附加上下文。例如 `ACCOUNT_LOCKED` 的 `locked_until`；
+            不得放置密钥、原始卡密或硬件值。
+        retryable:
+          type: boolean
+          description: 客户端是否可在退避后重试。
+
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded]
+        version:
+          type: string
+        server_time:
+          type: string
+          format: date-time
+
+    PublicKey:
+      type: object
+      required: [kid, purpose, algorithm, public_key, status]
+      properties:
+        kid:
+          type: string
+          description: 密钥标识。
+        purpose:
+          type: string
+          enum: [signing, encryption]
+        algorithm:
+          type: string
+          description: 算法标识，如 `Ed25519`、`X25519`。
+        public_key:
+          type: string
+          contentEncoding: base64
+          description: 公钥字节的 base64 编码。
+        status:
+          type: string
+          enum: [active, decrypt_only, revoked]
+          description: "`decrypt_only` 只解密旧 epoch；`revoked` 立即拒绝。"
+        key_epoch:
+          type: integer
+          format: int64
+          description: 加密密钥代；签名密钥可省略。
+        not_before:
+          type: string
+          format: date-time
+        not_after:
+          type: string
+          format: date-time
+
+    PublicKeyList:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicKey'
+        server_time:
+          type: string
+          format: date-time
+
+    KeyManifest:
+      type: object
+      description: 已签名的签名密钥清单。
+      required: [keys, kid, signature]
+      properties:
+        keys:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicKey'
+        kid:
+          type: string
+          description: 清单签名密钥标识。
+        signature:
+          type: string
+          contentEncoding: base64
+          description: 对清单 canonical 字节的签名。
+        not_before:
+          type: string
+          format: date-time
+        not_after:
+          type: string
+          format: date-time
+
+    ClientNoticeFeed:
+      type: object
+      description: |
+        客户端公告签名 feed。`payload` 与 `signature` 均为 opaque base64；
+        其内部结构与 `app-notice-v1` 签名域见公告协议文档，本契约不展开。
+      required: [generation, kid, payload, signature]
+      properties:
+        generation:
+          type: integer
+          format: int64
+          description: 全局单调递增；客户端必须拒绝低于本地的 generation。
+        kid:
+          type: string
+          description: 签名密钥标识。
+        payload:
+          type: string
+          contentEncoding: base64
+          description: 公告内容（opaque base64）。
+        signature:
+          type: string
+          contentEncoding: base64
+          description: 对 payload 的签名（opaque base64）。
+        not_after:
+          type: string
+          format: date-time
+          description: feed 失效时间；客户端校时后重试。
+        cache_ttl_seconds:
+          type: integer
+          description: 建议缓存秒数。
+
+    DeviceFingerprint:
+      type: object
+      required: [components]
+      properties:
+        components:
+          type: object
+          additionalProperties:
+            type: string
+          description: |
+            组件名到规范化后取值的映射（如 SMBIOS UUID、主板序列号、machine-id）。
+            服务端只落组件哈希与 fingerprint_hash；原始值不落库、不进日志。
+        quality:
+          type: string
+          enum: [strong, weak]
+          description: 虚拟机/无 DMI 标记为 `weak`，允许绑定但后台标记。
+
+    VerifyRequest:
+      type: object
+      required: [card_key, device, build_id, bind_server, client_public_key, nonce]
+      properties:
+        card_key:
+          type: string
+          description: 卡密明文（`GOAPP-` + 分组大写）；仅用于本次校验，不落库。
+          examples: [GOAPP-XXXX-XXXX-XXXX-XXXX]
+        device:
+          $ref: '#/components/schemas/DeviceFingerprint'
+        build_id:
+          type: string
+          description: 客户端构建标识；低于最低支持版本将被拒绝。
+        bind_server:
+          type: string
+          description: 权威绑定服务器标识（`server_id`）。
+        client_public_key:
+          type: string
+          contentEncoding: base64
+          description: 客户端一次性 X25519 公钥。
+        nonce:
+          type: string
+          contentEncoding: base64
+          description: 一次性 nonce，用于派生会话密钥。
+
+    VerifyResponse:
+      type: object
+      description: 验证成功后的 15 分钟租约与一次性会话凭据。
+      required: [session_token, session_id, expires_at, server_public_key, key_epoch, device_code, caps]
+      properties:
+        session_token:
+          type: string
+          description: opaque Bearer 令牌，用于 `/program` 与 `/report`；不落客户端日志。
+        session_id:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+          description: 租约到期时间（签发后 15 分钟）。
+        server_public_key:
+          type: string
+          contentEncoding: base64
+          description: 服务端一次性 X25519 公钥。
+        key_epoch:
+          type: integer
+          format: int64
+        device_code:
+          type: string
+          description: 对外设备码，`DEV-` + base32。
+          examples: [DEV-XXXXXXXXXXXXXXXX]
+        caps:
+          type: array
+          items:
+            type: string
+          description: 服务端授权的能力集；内容下发时要求 `caps ⊆ 会话授权`。
+        build_id:
+          type: string
+
+    ArtifactRef:
+      type: object
+      required: [artifact_key, version, component]
+      properties:
+        artifact_key:
+          type: string
+        version:
+          type: string
+        component:
+          type: string
+        payload_kind:
+          type: string
+          examples: [script]
+        engine_id:
+          type: string
+
+    ProgramRequest:
+      type: object
+      required: [artifact_key, version, component, build_id]
+      properties:
+        artifact_key:
+          type: string
+        version:
+          type: string
+        component:
+          type: string
+        build_id:
+          type: string
+        caps:
+          type: array
+          items:
+            type: string
+          description: 客户端请求的能力集；必须 ⊆ 会话授权，否则 `SCOPE_DENIED`。
+
+    ProgramResponse:
+      type: object
+      required: [envelope, seq, artifact]
+      properties:
+        envelope:
+          type: string
+          contentEncoding: base64
+          description: |
+            EV2 信封字节的 base64 编码，opaque。线格式见 `docs/protocol/envelope-v2.md`，
+            验证顺序与失败面不在本契约中描述。
+        seq:
+          type: integer
+          format: int64
+          description: 会话内持久化单调递增序号；回退将被拒绝（`REPLAY`）。
+        artifact:
+          $ref: '#/components/schemas/ArtifactRef'
+        not_after:
+          type: string
+          format: date-time
+
+    ReportEvent:
+      type: object
+      required: [event_id, event_type, occurred_at]
+      properties:
+        event_id:
+          type: string
+          description: 客户端生成的全局唯一事件 ID；服务端按它去重。
+        event_type:
+          type: string
+        occurred_at:
+          type: string
+          format: date-time
+        payload:
+          type: object
+          additionalProperties: true
+          description: 脱敏后的事件载荷；不得包含密钥、原始卡密或硬件值。
+
+    ReportBatchRequest:
+      type: object
+      required: [events]
+      properties:
+        events:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          items:
+            $ref: '#/components/schemas/ReportEvent'
+
+    ReportBatchResponse:
+      type: object
+      required: [accepted, duplicates]
+      properties:
+        accepted:
+          type: integer
+          description: 新接收的事件数。
+        duplicates:
+          type: integer
+          description: 因 `event_id` 已存在而忽略的事件数。
+
+    LoginRequest:
+      type: object
+      required: [username, password]
+      properties:
+        username:
+          type: string
+        password:
+          type: string
+          format: password
+
+    LoginResponse:
+      type: object
+      description: |
+        登录/ MFA 结果。`next_action` 表达流程：`authenticated` 为完整会话；
+        `mfa_required` 带 `challenge_id`；`bind_mfa` 为受限会话。
+      required: [next_action]
+      properties:
+        next_action:
+          type: string
+          enum: [authenticated, mfa_required, bind_mfa]
+        challenge_id:
+          type: string
+          description: "`mfa_required` 时返回。"
+        challenge_expires_at:
+          type: string
+          format: date-time
+          description: "`mfa_required` 时返回。"
+        user:
+          $ref: '#/components/schemas/CurrentUser'
+        csrf_token:
+          type: string
+          description: 仅当 `next_action=authenticated` 时返回；用于后续已认证非 GET 请求的 `X-CSRF-Token`。
+        session_expires_at:
+          type: string
+          format: date-time
+          description: 仅当 `next_action=authenticated` 时返回；Web 会话的绝对过期时间。
+
+    MfaVerifyRequest:
+      type: object
+      required: [challenge_id, code]
+      properties:
+        challenge_id:
+          type: string
+        code:
+          type: string
+          description: 6 位 TOTP 码。
+          pattern: '^[0-9]{6}$'
+
+    MfaBindBeginResponse:
+      type: object
+      required: [secret, otpauth_uri, expires_at]
+      properties:
+        secret:
+          type: string
+          description: 一次性 TOTP secret；只在本响应出现，不得记录日志。
+        otpauth_uri:
+          type: string
+          format: uri
+          description: 供验证器扫描的 otpauth URI。
+        expires_at:
+          type: string
+          format: date-time
+          description: 绑定材料过期时间。
+
+    MfaBindConfirmRequest:
+      type: object
+      required: [code]
+      properties:
+        code:
+          type: string
+          pattern: '^[0-9]{6}$'
+
+    InvitationAcceptRequest:
+      type: object
+      required: [token, password]
+      properties:
+        token:
+          type: string
+          description: 一次性邀请码（原文只在邀请创建响应出现）。
+        password:
+          type: string
+          format: password
+          description: 代理设置的新口令；Argon2id 存储。
+
+    CurrentUser:
+      type: object
+      required: [id, username, role, permissions, mfa_bound]
+      properties:
+        id:
+          type: string
+          format: uuid
+        username:
+          type: string
+        role:
+          type: string
+          enum: [admin, agent]
+        permissions:
+          type: array
+          items:
+            type: string
+          description: P0 固定 7 个权限码；`bind_mfa` 受限会话下为空数组。
+          examples:
+            - [dashboard:view, card:manage]
+        mfa_bound:
+          type: boolean
+          description: 是否已完成 TOTP 绑定。
+        agent_code:
+          type: string
+
+    MeResponse:
+      type: object
+      description: |
+        `/auth/me` 的响应。受限会话（`bind_mfa`）只允许访问 MFA 绑定与 `/auth/me`，
+        此时 `user.permissions` 为空数组。
+      required: [user, next_action, csrf_token, session_expires_at]
+      properties:
+        user:
+          $ref: '#/components/schemas/CurrentUser'
+        next_action:
+          type: string
+          enum: [authenticated, bind_mfa]
+        csrf_token:
+          type: string
+          description: 已认证非 GET 请求使用的 `X-CSRF-Token` 值。
+        session_expires_at:
+          type: string
+          format: date-time
+          description: Web 会话绝对过期时间。
+
+    Agent:
+      type: object
+      required: [id, username, status, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        username:
+          type: string
+        agent_code:
+          type: string
+        status:
+          type: string
+          enum: [invited, active, disabled]
+        card_quota:
+          type: integer
+          description: 可生成卡密上限；P1 生效，P0 仅展示。
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    AgentList:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Agent'
+        total:
+          type: integer
+          format: int64
+        limit:
+          type: integer
+        offset:
+          type: integer
+
+    CreateAgentRequest:
+      type: object
+      required: [username]
+      properties:
+        username:
+          type: string
+        agent_code:
+          type: string
+          description: 可选的代理码，唯一。
+
+    CreateAgentResponse:
+      type: object
+      required: [agent, invitation_token, invitation_expires_at]
+      properties:
+        agent:
+          $ref: '#/components/schemas/Agent'
+        invitation_token:
+          type: string
+          description: 一次性邀请码原文；只在本响应出现，24 小时过期。
+        invitation_expires_at:
+          type: string
+          format: date-time
+
+    UpdateAgentRequest:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [active, disabled]
+          description: 停用立即吊销该代理所有 Web 会话。
+        agent_code:
+          type: string
+        card_quota:
+          type: integer
+          minimum: 0
+        reset_password:
+          type: boolean
+          description: P0 约定：为 true 时生成一次性重置码，下次登录强制改密。
+
+    UpdateAgentResponse:
+      type: object
+      required: [agent]
+      properties:
+        agent:
+          $ref: '#/components/schemas/Agent'
+        password_reset_token:
+          type: string
+          description: "`reset_password=true` 时返回的一次性重置码；只出现一次。"
+
+    CardBatch:
+      type: object
+      required: [id, batch_no, quantity, status, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        batch_no:
+          type: string
+        agent_id:
+          type: string
+          format: uuid
+        quantity:
+          type: integer
+          maximum: 5000
+        validity_days:
+          type: integer
+          description: 按天数的有效期策略；与固定 `expires_at` 二选一（P0 约定）。
+        expires_at:
+          type: string
+          format: date-time
+          description: 固定到期策略；与 `validity_days` 二选一（P0 约定）。
+        status:
+          type: string
+          enum: [created, revoked]
+        created_by:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+
+    CreateCardBatchRequest:
+      type: object
+      required: [quantity]
+      properties:
+        quantity:
+          type: integer
+          minimum: 1
+          maximum: 5000
+        prefix:
+          type: string
+          description: 卡密前缀，默认 `GOAPP-`。
+        agent_id:
+          type: string
+          format: uuid
+        validity_days:
+          type: integer
+          minimum: 1
+        expires_at:
+          type: string
+          format: date-time
+
+    CreateCardBatchResponse:
+      type: object
+      required: [batch, card_keys]
+      properties:
+        batch:
+          $ref: '#/components/schemas/CardBatch'
+        card_keys:
+          type: array
+          items:
+            type: string
+          description: |
+            卡密原文，仅本次响应返回一次；响应丢失则废弃整批重新生成。
+            P0 不支持二次导出。
+
+    Card:
+      type: object
+      required: [id, batch_id, last4, masked_key, status, expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        batch_id:
+          type: string
+          format: uuid
+        agent_id:
+          type: string
+          format: uuid
+        last4:
+          type: string
+        masked_key:
+          type: string
+          examples: [GOAPP-****-****-AB12]
+        status:
+          type: string
+          enum: [unused, active, expired, revoked]
+        expires_at:
+          type: string
+          format: date-time
+        bound_device_code:
+          type: string
+          description: 当前 active 绑定的设备码（`DEV-…`）；未绑定则省略。
+        bound_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+          description: 最近一次成功验证/会话时间；由会话或上报派生。
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    CardList:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Card'
+        total:
+          type: integer
+          format: int64
+        limit:
+          type: integer
+        offset:
+          type: integer
+
+    RevokeCardRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          description: 内部审计用原因；不返回给客户端。
+
+    RebindCardRequest:
+      type: object
+      properties:
+        reason:
+          type: string
+          description: 内部审计用原因。
+        confirm:
+          type: boolean
+          default: false
+          description: 30 天内已换绑过一次时的二次确认；仍超限返回 409。
+
+    RenewCardRequest:
+      type: object
+      description: |
+        P0 约定：`expires_at` 与 `validity_days` 二选一；同时提供时以 `expires_at` 为准。
+      properties:
+        expires_at:
+          type: string
+          format: date-time
+        validity_days:
+          type: integer
+          minimum: 1
+
+    ClientNotice:
+      type: object
+      required: [id, title, body, scope, status, revision, generation, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        body:
+          type: string
+          description: 纯文本/受限 Markdown；禁止 HTML 与 `javascript:`。
+        scope:
+          type: string
+          enum: [global, build]
+        build_id:
+          type: string
+          description: "`scope=build` 时必填。"
+        priority:
+          type: integer
+          description: 展示优先级，数值越大越优先。
+        strong_update:
+          type: boolean
+          description: 强更标记；最终阻断在 `/verify`、`/program`。
+        min_supported_build:
+          type: string
+        download_url:
+          type: string
+          format: uri
+          description: 强更下载地址；仅允许配置的 HTTPS 域。
+        sha256:
+          type: string
+          description: 更新包 SHA256（hex）。
+          pattern: '^[a-fA-F0-9]{64}$'
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+        status:
+          type: string
+          enum: [draft, published, recalled]
+        revision:
+          type: integer
+          description: 发布时生成；已发布公告不原地修改。
+        generation:
+          type: integer
+          format: int64
+          description: 全局单调递增；撤回/发布均产生新值。
+        kid:
+          type: string
+          description: 发布时使用的 `app-notice-v1` 签名密钥标识。
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    ClientNoticeList:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ClientNotice'
+        total:
+          type: integer
+          format: int64
+        limit:
+          type: integer
+        offset:
+          type: integer
+
+    CreateClientNoticeRequest:
+      type: object
+      required: [title, body, scope]
+      properties:
+        title:
+          type: string
+        body:
+          type: string
+        scope:
+          type: string
+          enum: [global, build]
+        build_id:
+          type: string
+          description: "`scope=build` 时必填（P0 约定）。"
+        priority:
+          type: integer
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+        strong_update:
+          type: boolean
+        min_supported_build:
+          type: string
+        download_url:
+          type: string
+          format: uri
+        sha256:
+          type: string
+          pattern: '^[a-fA-F0-9]{64}$'
+
+    InternalNotice:
+      type: object
+      required: [id, title, body, audience_type, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        body:
+          type: string
+        audience_type:
+          type: string
+          enum: [all_agents, agent]
+        audience_id:
+          type: string
+          format: uuid
+          description: "`audience_type=agent` 时必填。"
+        status:
+          type: string
+          enum: [published, recalled]
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+        read_count:
+          type: integer
+          description: 已读代理数，供 admin 查看统计。
+        created_at:
+          type: string
+          format: date-time
+
+    InternalNoticeList:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/InternalNotice'
+        total:
+          type: integer
+          format: int64
+        limit:
+          type: integer
+        offset:
+          type: integer
+
+    CreateInternalNoticeRequest:
+      type: object
+      required: [title, body, audience_type]
+      properties:
+        title:
+          type: string
+        body:
+          type: string
+        audience_type:
+          type: string
+          enum: [all_agents, agent]
+        audience_id:
+          type: string
+          format: uuid
+          description: "`audience_type=agent` 时必填（P0 约定）。"
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+
+    Artifact:
+      type: object
+      required: [id, artifact_key, version, component, capability, sha256, size, status]
+      properties:
+        id:
+          type: string
+          format: uuid
+        artifact_key:
+          type: string
+        version:
+          type: string
+        component:
+          type: string
+        capability:
+          type: string
+        sha256:
+          type: string
+          pattern: '^[a-fA-F0-9]{64}$'
+        size:
+          type: integer
+          format: int64
+        object_key:
+          type: string
+          description: 对象存储键。
+        status:
+          type: string
+          enum: [draft, active, revoked]
+
+    ArtifactList:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Artifact'
+        total:
+          type: integer
+          format: int64
+        limit:
+          type: integer
+        offset:
+          type: integer
+
+
+    AuditEvent:
+      type: object
+      required: [id, actor, action, target, result, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        actor:
+          type: string
+          description: 操作者标识（user / agent / system）。
+        action:
+          type: string
+        target:
+          type: string
+        result:
+          type: string
+          enum: [success, failure]
+        trace_id:
+          type: string
+        ip_hash:
+          type: string
+          contentEncoding: base64
+          description: IP 的脱敏哈希；原始 IP 不返回。
+        detail:
+          type: object
+          additionalProperties: true
+          description: 脱敏后的详情。
+        created_at:
+          type: string
+          format: date-time
+
+    AuditEventList:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditEvent'
+        total:
+          type: integer
+          format: int64
+        limit:
+          type: integer
+        offset:
+          type: integer
+
+    AgentCard:
+      type: object
+      required: [id, last4, masked_key, status, expires_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        batch_no:
+          type: string
+        last4:
+          type: string
+        masked_key:
+          type: string
+        status:
+          type: string
+          enum: [unused, active, expired, revoked]
+        expires_at:
+          type: string
+          format: date-time
+        bound_device_code:
+          type: string
+        last_used_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+
+    AgentCardList:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentCard'
+        total:
+          type: integer
+          format: int64
+        limit:
+          type: integer
+        offset:
+          type: integer
+
+    AgentNotice:
+      type: object
+      required: [id, title, body, read]
+      properties:
+        id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        body:
+          type: string
+        starts_at:
+          type: string
+          format: date-time
+        ends_at:
+          type: string
+          format: date-time
+        read:
+          type: boolean
+          description: 当前代理是否已读。
+        read_at:
+          type: string
+          format: date-time
+          description: 已读时间；未读时省略。
+
+    AgentNoticeList:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AgentNotice'
+        total:
+          type: integer
+          format: int64
+        limit:
+          type: integer
+        offset:
+          type: integer
+
+    Quota:
+      type: object
+      required: [limit, used, remaining]
+      properties:
+        limit:
+          type: integer
+          description: 配额上限。
+        used:
+          type: integer
+          description: 已使用数量。
+        remaining:
+          type: integer
+          description: 剩余可生成数量。
+
+    UsageDay:
+      type: object
+      required: [date, count]
+      properties:
+        date:
+          type: string
+          format: date
+        count:
+          type: integer
+
+    AgentUsage:
+      type: object
+      required: [quota, daily]
+      properties:
+        quota:
+          $ref: '#/components/schemas/Quota'
+        daily:
+          type: array
+          description: 按日统计（P1）；P0 可为空数组。
+          items:
+            $ref: '#/components/schemas/UsageDay'

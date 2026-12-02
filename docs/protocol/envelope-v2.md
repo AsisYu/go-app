@@ -193,11 +193,15 @@ STRUCTURAL → VERIFY → TRUST/ALLOWLIST → KEY_RESOLVE → AEAD_OPEN
 - 门禁：`go vet`、普通测试、`-race`、按包覆盖率（默认 `COVERAGE_MIN=80`）、双层 fuzz（PR 5s，定时 15m）。
 - CI：`.github/workflows/envelope-gate.yml`。
 
-## 十一、当前边界与待办
+## 十一、当前边界与状态
 
-- **运行时执行层（T04）尚未合入 main**：`pkg/runtime` 仍在用旧接口；T04 计划让执行器只接受 `envelope/v2.VerifiedPayload`、删除 `Run`/`Strict`/明文旁路，并把 HostBridge 收成类型化白名单。PR #5 未合并前，"只有认证载荷能执行"只对 `VerifyAndOpen` 成立，不对整条执行链路成立。
-- **T05 / T07 未开工**：签名密钥的组件作用域、decrypt-only 的执行语义、封装侧 NonceStore 接线、lease/session canonical 化仍在待办。
+当前基线 `e0cc361`：PR #1～#11 均已合入 main，无待合入 PR。
+
+- **T04 运行时硬化已合入 main（PR #5）**：执行器只接受 `envelope/v2.VerifiedPayload`，删除 `Run`/`Strict`/明文旁路，HostBridge 收为类型化白名单；"只有认证载荷能执行"对整条执行链路成立。
+- **T07 lease/session canonical 化已合入 main（PR #9）**：租约与会话按 canonical 结构派生，会话密钥不再依赖固定参数。
+- **T05 信任作用域与密钥投递缺口已清理（PR #11）**：签名密钥组件作用域、decrypt-only 执行语义、封装侧 NonceStore 接线、demo 密钥投递缺口已收口。
 - **门禁不再允许缺包**：`pkg/envelope/v2`、`pkg/keystore`、`pkg/replay`、`pkg/trust` 四个包必须存在并被测量，任一缺失即判失败，不会因包未落地而静默缩小覆盖率范围。
+- 安全边界与错误面分别见 [security.md](../design/security.md) 与 [errors.md](../design/errors.md)。
 
 ## 十二、与旧 NJS2 的关系
 
