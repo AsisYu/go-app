@@ -13,6 +13,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -27,7 +28,6 @@ import (
 
 	envelopev2 "github.com/AsisYu/go-app/pkg/envelope/v2"
 	"github.com/AsisYu/go-app/pkg/lease"
-	protoa "github.com/AsisYu/go-app/pkg/protect/a"
 )
 
 type server struct {
@@ -35,11 +35,13 @@ type server struct {
 	signer    *lease.Signer
 	master    []byte
 	scriptDir string
-	activeKey *protoa.Encryptor
 
 	signingPriv   ed25519.PrivateKey
 	programSealer *envelopev2.Sealer
 	programNonces *memNonceStore
+
+	// adminToken 保护返回密钥本体的管理端点（如 /program/key）。
+	adminToken string
 
 	// 简单的卡密表（真实实现应存数据库）
 	cards map[string]cardInfo
@@ -77,6 +79,13 @@ func main() {
 		}
 	}
 
+	// 管理 token：返回密钥本体的端点必须鉴权。未设置时生成随机 token 并打印。
+	adminToken := os.Getenv("ADMIN_TOKEN")
+	if adminToken == "" {
+		adminToken = randomAdminToken()
+		fmt.Printf("⚠️  未设置 ADMIN_TOKEN，已生成临时管理 token: %s\n\n", adminToken)
+	}
+
 	seed := make([]byte, ed25519.SeedSize)
 	rand.Read(seed)
 	signer, err := lease.NewSigner(seed)
@@ -97,10 +106,10 @@ func main() {
 		signer:        signer,
 		master:        master,
 		scriptDir:     *scriptDir,
-		activeKey:     protoa.New(),
 		signingPriv:   signingPriv,
 		programSealer: programSealer,
 		programNonces: programNonces,
+		adminToken:    adminToken,
 		cards:         map[string]cardInfo{},
 	}
 
@@ -319,6 +328,10 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 // ────────────────────────────────────────────────────────
 
 func (s *server) handleProgramKey(w http.ResponseWriter, r *http.Request) {
+	// 该端点会返回 AES 解密密钥本体，必须鉴权：未授权一律 401。
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 		return
@@ -358,6 +371,28 @@ func (s *server) handleReport(w http.ResponseWriter, r *http.Request) {
 // ────────────────────────────────────────────────────────
 // 工具
 // ────────────────────────────────────────────────────────
+
+func (s *server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
+	if s.adminToken == "" {
+		writeJSON(w, 503, map[string]string{"error": "admin token not configured"})
+		return false
+	}
+	tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if tok == "" {
+		tok = r.Header.Get("X-Admin-Token")
+	}
+	if subtle.ConstantTimeCompare([]byte(tok), []byte(s.adminToken)) != 1 {
+		writeJSON(w, 401, map[string]string{"error": "unauthorized"})
+		return false
+	}
+	return true
+}
+
+func randomAdminToken() string {
+	b := make([]byte, 18)
+	rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
 
 func writeJSON(w http.ResponseWriter, code int, obj any) {
 	w.Header().Set("Content-Type", "application/json")
