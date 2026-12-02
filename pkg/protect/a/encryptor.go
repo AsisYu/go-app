@@ -11,7 +11,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -256,6 +255,3 @@ func wipe(b []byte) {
 func headerLayout() (version, refLenLen, salt, nonce, tag int) {
 	return 1, 1, saltLen, nonceLen, tagLen
 }
-
-var _ = binary.BigEndian
-var _ = headerLayout

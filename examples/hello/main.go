@@ -60,7 +60,6 @@ func run(masterB64 string, p protect.Payload, level int) error {
 			EnableB:   level > 0,
 			VMLevel:   level,
 			VMOpcodes: "nvvm-v1",
-			Strict:    true,
 		},
 	})
 	fmt.Printf("[boot] %s\n", loader.Description())

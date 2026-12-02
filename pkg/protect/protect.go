@@ -171,8 +171,6 @@ type Options struct {
 	KeyRef string `json:"key_ref"`
 	// VMOpcodes 指定 VM 指令集版本，用于产物与解释器匹配。
 	VMOpcodes string `json:"vm_opcodes"`
-	// Strict 为 true 时，任一保护环节失败即拒绝启动（推荐）。
-	Strict bool `json:"strict"`
 }
 
 // DefaultOptions 返回一套合理默认值：A 开、B 开到 1 档、严格模式。
@@ -182,6 +180,5 @@ func DefaultOptions() Options {
 		EnableB:   true,
 		VMLevel:   1,
 		VMOpcodes: "nvvm-v1",
-		Strict:    true,
 	}
 }

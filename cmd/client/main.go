@@ -6,13 +6,18 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"crypto/sha256"
@@ -22,6 +27,12 @@ import (
 	"github.com/AsisYu/go-app/pkg/lease"
 	"github.com/AsisYu/go-app/pkg/payload"
 	"github.com/AsisYu/go-app/pkg/session"
+	"github.com/AsisYu/go-app/pkg/trust"
+)
+
+const (
+	leaseManifestRefreshAttempts  = 3
+	leaseManifestRefreshBaseDelay = 20 * time.Millisecond
 )
 
 func main() {
@@ -31,16 +42,24 @@ func main() {
 	bind := flag.String("bind", "server-a", "绑定的服务器")
 	build := flag.String("build", "build-20260101", "构建标识")
 	version := flag.String("version", "1.0.0", "客户端版本")
+	trustRoot := flag.String("trust-root", os.Getenv("APP_TRUST_ROOT"), "pinned base64url Ed25519 signing root")
 	flag.Parse()
 
-	// 1. 取服务端公钥
-	pub := must(httpGetJSON(*base+"/pubkey", nil))
-	pubKey := pub["public_key"].(string)
-	verifier, err := lease.NewVerifierB64(pubKey)
+	// 1. 只从带外预置的 root 建立信任，再验证 root-signed signing kids。
+	rootPub, err := parsePinnedTrustRoot(*trustRoot)
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("[1] 服务端公钥: %s...\n", pubKey[:16])
+	ctx := context.Background()
+	verifier, err := fetchLeaseVerifier(ctx, *base, rootPub)
+	if err != nil {
+		log.Fatalf("[1] 租约信任建立失败: %v", err)
+	}
+	keyVersion, err := fetchActiveKeyVersion(ctx, *base)
+	if err != nil {
+		log.Fatalf("[1] 加密密钥代获取失败: %v", err)
+	}
+	fmt.Printf("[1] pinned root 已加载，当前加密密钥代=%d\n", keyVersion)
 
 	// 2. 生成本次会话的一次性密钥对 —— 私钥永不出本进程
 	pair, err := session.NewEphemeralPair()
@@ -48,17 +67,18 @@ func main() {
 		log.Fatal(err)
 	}
 	clientPub := base64.RawURLEncoding.EncodeToString(pair.Public[:])
+	sid := lease.SubjectHash(*device + clientPub)
 	fmt.Printf("[2] 客户端临时公钥: %s...\n", clientPub[:16])
 
 	// 3. 请求租约
 	reqBody := map[string]any{
-		"subject":       *subject,
-		"device_id":     *device,
-		"bind_server":   *bind,
-		"build_id":      *build,
+		"subject":        *subject,
+		"device_id":      *device,
+		"bind_server":    *bind,
+		"build_id":       *build,
 		"client_version": *version,
-		"client_pub":    clientPub,
-		"capabilities":  []string{"general", "chat"},
+		"client_pub":     clientPub,
+		"capabilities":   []string{"general", "chat"},
 	}
 	resp, status, err := httpPostJSON(*base+"/issue", reqBody)
 	if err != nil {
@@ -75,12 +95,20 @@ func main() {
 	if err := json.Unmarshal(raw, &signed); err != nil {
 		log.Fatal(err)
 	}
-	grant, err := verifier.Verify(signed, lease.Expect{
-		DeviceID:      *device,
-		BindServer:    *bind,
-		BuildID:       *build,
-		ClientVersion: *version,
-	}, time.Now())
+	// 响应里的 server_pub 未签名，用它作为期望值交叉核对租约内的临时公钥。
+	srvPubRaw, err := base64.RawURLEncoding.DecodeString(resp["server_pub"].(string))
+	if err != nil {
+		log.Fatal(err)
+	}
+	grant, err := verifyLeaseWithRefresh(ctx, *base, rootPub, verifier, signed, lease.Expect{
+		DeviceID:     *device,
+		SubjectHash:  lease.SubjectHash(*subject),
+		ServerID:     *bind,
+		BuildID:      *build,
+		Session:      sid,
+		KeyVersion:   keyVersion,
+		EphemeralPub: srvPubRaw,
+	})
 	if err != nil {
 		log.Fatalf("[4] 租约校验失败: %v", err)
 	}
@@ -88,21 +116,26 @@ func main() {
 		grant.Subject[:12], grant.KeyVersion,
 		time.Unix(grant.NotAfter, 0).Format("15:04:05"))
 
-	// 5. 用 ECDH 派生会话密钥（与服务端算出同一个值，未经过网络）
-	srvPubRaw, err := base64.RawURLEncoding.DecodeString(grant.EphemeralPub)
+	// 5. 用 ECDH 派生会话密钥族（与服务端算出同一个值，未经过网络）
+	shared, err := pair.DeriveShared(grant.EphemeralPub)
 	if err != nil {
 		log.Fatal(err)
 	}
-	sessKey, err := session.DeriveSessionDeterministic(pair.Private(), srvPubRaw,
-		[]byte("nvjs-session-v1"), "request") // 与服务端约定的固定盐
+	keys, err := session.DeriveTranscriptKeys(shared, grant.Salt, session.Info{
+		BuildID:     *build,
+		ServerID:    *bind,
+		ComponentID: "app",
+		SessionID:   sid,
+	})
 	if err != nil {
 		log.Fatal(err)
 	}
+	sessKey := keys.Enc
 	sessKeyB64 := base64.RawURLEncoding.EncodeToString(sessKey)
 	fmt.Printf("[5] 会话密钥派生完成: %s...（双方各自算出，未传输）\n", sessKeyB64[:16])
 
 	// 6. 向服务端请求下发（服务端用会话密钥加密）
-	sid, _ := resp["session_id"].(string)
+	// 会话标识在本地已算出，且已通过租约的 Session 绑定校验。
 	dl, status, err := httpPostJSON(*base+"/bundle", map[string]any{"session_id": sid})
 	if err != nil {
 		log.Fatalf("[6] 下发请求失败: %v", err)
@@ -176,9 +209,143 @@ func keysOf(m map[string]any) []string {
 	return out
 }
 
-func httpGetJSON(url string, body any) (map[string]any, error) {
-	out, _, err := httpPostJSON(url, body)
-	return out, err
+func parsePinnedTrustRoot(encoded string) (ed25519.PublicKey, error) {
+	if encoded == "" {
+		return nil, fmt.Errorf("trust root is required: pass -trust-root or set APP_TRUST_ROOT")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("trust root is not valid base64url: %w", err)
+	}
+	if len(raw) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("trust root must be %d bytes", ed25519.PublicKeySize)
+	}
+	return ed25519.PublicKey(raw), nil
+}
+
+func fetchLeaseVerifier(ctx context.Context, base string, pinnedRoot ed25519.PublicKey) (*lease.Verifier, error) {
+	var out struct {
+		Manifest trust.SigningManifest `json:"manifest"`
+	}
+	if err := httpGetJSON(ctx, base+"/signing/keys", &out); err != nil {
+		return nil, err
+	}
+	statePath, err := manifestStatePath(pinnedRoot)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := trust.NewManifestState(statePath).Accept(pinnedRoot, out.Manifest, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	return lease.NewVerifierWithKeysUntil(keys, out.Manifest.NotAfter)
+}
+
+// verifyLeaseWithRefresh retries only the stale signing-manifest failure. The
+// refreshed verifier is used immediately; a failed refresh is retried with
+// exponential backoff up to leaseManifestRefreshAttempts.
+func verifyLeaseWithRefresh(
+	ctx context.Context,
+	base string,
+	pinnedRoot ed25519.PublicKey,
+	verifier *lease.Verifier,
+	signed lease.Signed,
+	exp lease.Expect,
+) (lease.Grant, error) {
+	var lastErr error
+	for attempt := 0; attempt < leaseManifestRefreshAttempts; attempt++ {
+		if attempt > 0 {
+			delay := leaseManifestRefreshBaseDelay << (attempt - 1)
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return lease.Grant{}, ctx.Err()
+			case <-timer.C:
+			}
+		}
+
+		grant, err := verifier.Verify(signed, exp, time.Now())
+		if err == nil {
+			return grant, nil
+		}
+		if !errors.Is(err, lease.ErrSigningKeysStale) {
+			return grant, err
+		}
+
+		refreshed, err := fetchLeaseVerifier(ctx, base, pinnedRoot)
+		if err != nil {
+			lastErr = fmt.Errorf("refresh signing manifest: %w", err)
+			continue
+		}
+		verifier = refreshed
+		grant, err = verifier.Verify(signed, exp, time.Now())
+		if err == nil {
+			return grant, nil
+		}
+		if !errors.Is(err, lease.ErrSigningKeysStale) {
+			return grant, err
+		}
+		lastErr = err
+	}
+	return lease.Grant{}, fmt.Errorf(
+		"lease verification: signing manifest refresh exhausted after %d attempts: %w",
+		leaseManifestRefreshAttempts,
+		lastErr,
+	)
+}
+
+func manifestStatePath(root ed25519.PublicKey) (string, error) {
+	if path := os.Getenv("APP_TRUST_STATE"); path != "" {
+		return path, nil
+	}
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("trust manifest state directory: %w", err)
+	}
+	sum := sha256.Sum256(root)
+	return filepath.Join(dir, "go-app", fmt.Sprintf("trust-%x.json", sum[:8])), nil
+}
+
+func fetchActiveKeyVersion(ctx context.Context, base string) (int, error) {
+	var out struct {
+		Keys []struct {
+			Epoch uint64 `json:"epoch"`
+			State string `json:"state"`
+		} `json:"keys"`
+	}
+	if err := httpGetJSON(ctx, base+"/keys", &out); err != nil {
+		return 0, err
+	}
+	var active uint64
+	for _, key := range out.Keys {
+		if key.State == "active" && key.Epoch > active {
+			active = key.Epoch
+		}
+	}
+	if active == 0 {
+		return 0, fmt.Errorf("server has no active encryption key")
+	}
+	if active > uint64(^uint(0)>>1) {
+		return 0, fmt.Errorf("active key epoch %d overflows int", active)
+	}
+	return int(active), nil
+}
+
+func httpGetJSON(ctx context.Context, url string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GET %s: status %d", url, resp.StatusCode)
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
 }
 
 func httpPostJSON(url string, body any) (map[string]any, int, error) {
@@ -210,11 +377,4 @@ func httpPostJSON(url string, body any) (map[string]any, int, error) {
 	out := map[string]any{}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out)
 	return out, resp.StatusCode, nil
-}
-
-func must(v map[string]any, err error) map[string]any {
-	if err != nil {
-		log.Fatal(err)
-	}
-	return v
 }

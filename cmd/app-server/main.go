@@ -9,8 +9,11 @@
 package main
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -19,11 +22,12 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
+	envelopev2 "github.com/AsisYu/go-app/pkg/envelope/v2"
 	"github.com/AsisYu/go-app/pkg/lease"
-	protoa "github.com/AsisYu/go-app/pkg/protect/a"
 )
 
 type server struct {
@@ -31,7 +35,13 @@ type server struct {
 	signer    *lease.Signer
 	master    []byte
 	scriptDir string
-	activeKey *protoa.Encryptor
+
+	signingPriv   ed25519.PrivateKey
+	programSealer *envelopev2.Sealer
+	programNonces *memNonceStore
+
+	// adminToken 保护返回密钥本体的管理端点（如 /program/key）。
+	adminToken string
 
 	// 简单的卡密表（真实实现应存数据库）
 	cards map[string]cardInfo
@@ -51,79 +61,61 @@ func main() {
 	cardKeys := flag.String("cards", "", "逗号分隔的卡密（留空则自动生成一个）")
 	flag.Parse()
 
-	if err := serve(*addr, *cert, *key, *scriptDir, *cardKeys); err != nil {
-		log.Fatal(err)
-	}
-}
-
-func serve(addr, cert, key, scriptDir, cardKeys string) error {
-	master, err := loadMaster(os.Getenv("APP_MASTER"))
-	if err != nil {
-		return err
-	}
-	s, err := newAppServer(master, scriptDir, cardKeys)
-	if err != nil {
-		return err
-	}
-	pub := s.signer.PublicKey()
-
-	fmt.Printf("═══════════════════════════════════════════\n")
-	fmt.Printf("  APP 服务端\n")
-	fmt.Printf("═══════════════════════════════════════════\n")
-	fmt.Printf("  监听:      %s\n", addr)
-	fmt.Printf("  公钥:      %s\n", base64.RawURLEncoding.EncodeToString(pub))
-	fmt.Printf("  脚本目录:  %s\n", scriptDir)
-	fmt.Printf("  卡密数:    %d\n", len(s.cards))
-	fmt.Printf("═══════════════════════════════════════════\n\n")
-
-	srv := &http.Server{Addr: addr, Handler: s.routes()}
-	if cert != "" && key != "" {
-		log.Printf("HTTPS 启动")
-		return srv.ListenAndServeTLS(cert, key)
-	}
-	return srv.ListenAndServe()
-}
-
-func loadMaster(masterB64 string) ([]byte, error) {
+	// 主密钥：从环境读，或随机生成（生产必须固定）
+	masterB64 := os.Getenv("APP_MASTER")
+	var master []byte
 	if masterB64 == "" {
-		master := make([]byte, 32)
-		if _, err := rand.Read(master); err != nil {
-			return nil, err
-		}
+		master = make([]byte, 32)
+		rand.Read(master)
 		fmt.Printf("⚠️  未设置 APP_MASTER，随机生成主密钥（重启后旧密文无法解密）\n")
 		fmt.Printf("    主密钥: %s\n", base64.RawURLEncoding.EncodeToString(master))
 		fmt.Printf("    下次启动请设置: export APP_MASTER=%s\n\n",
 			base64.RawURLEncoding.EncodeToString(master))
-		return master, nil
+	} else {
+		var err error
+		master, err = base64.RawURLEncoding.DecodeString(masterB64)
+		if err != nil || len(master) != 32 {
+			log.Fatalf("APP_MASTER 必须是 32 字节 base64url")
+		}
 	}
-	master, err := base64.RawURLEncoding.DecodeString(masterB64)
-	if err != nil || len(master) != 32 {
-		return nil, fmt.Errorf("APP_MASTER 必须是 32 字节 base64url")
-	}
-	return master, nil
-}
 
-func newAppServer(master []byte, scriptDir, cardKeys string) (*server, error) {
-	if len(master) != 32 {
-		return nil, fmt.Errorf("master must be 32 bytes")
+	// 管理 token：返回密钥本体的端点必须鉴权。未设置时生成随机 token 并打印。
+	adminToken := os.Getenv("ADMIN_TOKEN")
+	if adminToken == "" {
+		adminToken = randomAdminToken()
+		fmt.Printf("⚠️  未设置 ADMIN_TOKEN，已生成临时管理 token: %s\n\n", adminToken)
 	}
+
 	seed := make([]byte, ed25519.SeedSize)
-	if _, err := rand.Read(seed); err != nil {
-		return nil, err
-	}
+	rand.Read(seed)
 	signer, err := lease.NewSigner(seed)
 	if err != nil {
-		return nil, err
+		log.Fatal(err)
 	}
+	signingPriv := ed25519.NewKeyFromSeed(seed)
+	pub := signer.PublicKey()
+
+	programNonces := newMemNonceStore()
+	programSealer, err := envelopev2.NewSealer(signingPriv, master)
+	if err != nil {
+		log.Fatal(err)
+	}
+	programSealer = programSealer.WithNonceStore(programNonces)
+
 	s := &server{
-		signer:    signer,
-		master:    master,
-		scriptDir: scriptDir,
-		activeKey: protoa.New(),
-		cards:     map[string]cardInfo{},
+		signer:        signer,
+		master:        master,
+		scriptDir:     *scriptDir,
+		signingPriv:   signingPriv,
+		programSealer: programSealer,
+		programNonces: programNonces,
+		adminToken:    adminToken,
+		cards:         map[string]cardInfo{},
 	}
-	if cardKeys != "" {
-		for _, k := range splitComma(cardKeys) {
+
+	// 卡密
+	if *cardKeys != "" {
+		for _, k := range splitComma(*cardKeys) {
 			s.cards[k] = cardInfo{
 				Expiry:  time.Now().Add(30 * 24 * time.Hour).Unix(),
 				Devices: map[string]bool{},
@@ -139,10 +131,7 @@ func newAppServer(master []byte, scriptDir, cardKeys string) (*server, error) {
 		}
 		fmt.Printf("生成的测试卡密: %s\n\n", k)
 	}
-	return s, nil
-}
 
-func (s *server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/pubkey", s.handlePubKey)
 	mux.HandleFunc("/api/v4/verify", s.handleVerify)
@@ -152,7 +141,22 @@ func (s *server) routes() *http.ServeMux {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "time": time.Now().Unix()})
 	})
-	return mux
+
+	fmt.Printf("═══════════════════════════════════════════\n")
+	fmt.Printf("  APP 服务端\n")
+	fmt.Printf("═══════════════════════════════════════════\n")
+	fmt.Printf("  监听:      %s\n", *addr)
+	fmt.Printf("  公钥:      %s\n", base64.RawURLEncoding.EncodeToString(pub))
+	fmt.Printf("  脚本目录:  %s\n", *scriptDir)
+	fmt.Printf("  卡密数:    %d\n", len(s.cards))
+	fmt.Printf("═══════════════════════════════════════════\n\n")
+
+	srv := &http.Server{Addr: *addr, Handler: mux}
+	if *cert != "" && *key != "" {
+		log.Printf("HTTPS 启动")
+		log.Fatal(srv.ListenAndServeTLS(*cert, *key))
+	}
+	log.Fatal(srv.ListenAndServe())
 }
 
 // ────────────────────────────────────────────────────────
@@ -246,15 +250,25 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ScriptName string `json:"script_name"`
-		DeviceID   string `json:"device_id"`
+		ScriptName string   `json:"script_name"`
+		DeviceID   string   `json:"device_id"`
+		BuildID    string   `json:"build_id"`
+		Nonce      string   `json:"nonce"`
+		Caps       []string `json:"caps"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&req); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "bad request"})
+		return
+	}
+	if req.DeviceID == "" || req.Nonce == "" {
+		writeJSON(w, 400, map[string]string{"error": "missing fields"})
 		return
 	}
 	if req.ScriptName == "" {
 		req.ScriptName = "chat.js"
+	}
+	if req.BuildID == "" {
+		req.BuildID = "local"
 	}
 
 	// 防路径穿越
@@ -266,43 +280,82 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	keyRef := "app/" + clean
-	packed, err := s.activeKey.PackWith(s.master, src, keyRef, nil)
+	now := time.Now()
+	sid := lease.SubjectHash(req.DeviceID + req.Nonce)
+	capsDigest := sha256.Sum256([]byte(strings.Join(req.Caps, "\x00")))
+	ctx := envelopev2.Context{
+		SigningKID:   s.signer.PublicKey(),
+		KeyKID:       []byte(appProgramKeyID),
+		KeyEpoch:     1,
+		BuildID:      req.BuildID,
+		ServerID:     "server-a",
+		ComponentID:  "app",
+		ArtifactID:   clean,
+		SessionID:    sid,
+		DeviceIDHash: []byte(lease.SubjectHash(req.DeviceID)),
+		IssuedAt:     uint64(now.Unix()),
+		NotAfter:     uint64(now.Add(10 * time.Minute).Unix()),
+		Seq:          1,
+		PayloadKind:  "script",
+		EngineID:     "goja/es",
+		VMOpcodes:    1,
+		CapsDigest:   capsDigest[:],
+	}
+
+	s.mu.RLock()
+	sealer := s.programSealer
+	s.mu.RUnlock()
+	if sealer == nil {
+		writeJSON(w, 503, map[string]string{"error": "no program sealer"})
+		return
+	}
+	blob, err := sealer.Seal(r.Context(), src, ctx)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	sig := s.signer.SignRaw(packed.Cipher)
 
-	sid := randomID()
-
-	fmt.Printf("[下发] %s: %d 字节明文 → %d 字节密文\n", clean, len(src), len(packed.Cipher))
+	fmt.Printf("[下发] %s: %d 字节明文 -> envelope %d 字节\n", clean, len(src), len(blob))
 
 	writeJSON(w, 200, map[string]any{
-		"payload":    base64.RawURLEncoding.EncodeToString(packed.Cipher),
-		"signature":  base64.RawURLEncoding.EncodeToString(sig),
-		"key_ref":    packed.KeyRef,
-		"not_after":  time.Now().Add(10 * time.Minute).Unix(),
-		"session_id": sid,
-		"script":     clean,
+		"envelope": base64.RawURLEncoding.EncodeToString(blob),
+		"script":   clean,
 	})
 }
 
 // ────────────────────────────────────────────────────────
-// /program/key — 已废弃，禁止明文密钥投递
+// /program/key — 下发解密密钥（envelope/v2 KeyResolver）
 // ────────────────────────────────────────────────────────
 
 func (s *server) handleProgramKey(w http.ResponseWriter, r *http.Request) {
+	// 该端点会返回 AES 解密密钥本体，必须鉴权：未授权一律 401。
+	if !s.requireAdmin(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 		return
 	}
-	// 解密密钥只能来自调用方已验证签名的租约。保留该路径是为了让旧客户端
-	// 得到明确失败，而不是退回明文密钥交付。
-	writeJSON(w, http.StatusGone, map[string]string{
-		"error": "plaintext key delivery disabled; obtain the key from a verified signed lease",
+	var req struct {
+		KeyKID   string `json:"key_kid"`
+		KeyEpoch uint64 `json:"key_epoch"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "bad request"})
+		return
+	}
+	if req.KeyKID != appProgramKeyID || req.KeyEpoch != 1 {
+		writeJSON(w, 404, map[string]string{"error": "unknown key"})
+		return
+	}
+
+	writeJSON(w, 200, map[string]any{
+		"key":   base64.RawURLEncoding.EncodeToString(s.master),
+		"state": "active",
 	})
 }
+
+const appProgramKeyID = "app-v1"
 
 // ────────────────────────────────────────────────────────
 // /report — 接收客户端上报
@@ -318,6 +371,28 @@ func (s *server) handleReport(w http.ResponseWriter, r *http.Request) {
 // ────────────────────────────────────────────────────────
 // 工具
 // ────────────────────────────────────────────────────────
+
+func (s *server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
+	if s.adminToken == "" {
+		writeJSON(w, 503, map[string]string{"error": "admin token not configured"})
+		return false
+	}
+	tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if tok == "" {
+		tok = r.Header.Get("X-Admin-Token")
+	}
+	if subtle.ConstantTimeCompare([]byte(tok), []byte(s.adminToken)) != 1 {
+		writeJSON(w, 401, map[string]string{"error": "unauthorized"})
+		return false
+	}
+	return true
+}
+
+func randomAdminToken() string {
+	b := make([]byte, 18)
+	rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
+}
 
 func writeJSON(w http.ResponseWriter, code int, obj any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -362,4 +437,26 @@ func splitComma(s string) []string {
 		out = append(out, cur)
 	}
 	return out
+}
+
+// memNonceStore 是 envelope/v2 的进程内 nonce 唯一性实现。生产环境应换
+// 成跨实例持久化存储（T03）。
+type memNonceStore struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}
+
+func newMemNonceStore() *memNonceStore {
+	return &memNonceStore{seen: make(map[string]bool)}
+}
+
+func (m *memNonceStore) Reserve(_ context.Context, id envelopev2.ReplayIdentity, nonce []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := string(id.KeyKID) + "/" + fmt.Sprint(id.KeyEpoch) + "/" + id.SessionID + "/" + string(nonce)
+	if m.seen[k] {
+		return envelopev2.ErrNonce
+	}
+	m.seen[k] = true
+	return nil
 }

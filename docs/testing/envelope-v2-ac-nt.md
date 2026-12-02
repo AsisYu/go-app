@@ -154,10 +154,10 @@ CI 使用 `.github/workflows/envelope-gate.yml`，在 PR 与 main push 上执行
 | `go test ./...` | 通过 |
 | `go test -race ./...` | 通过 |
 | `pkg/envelope/v2` 语句覆盖率 | 88.1% |
-| `pkg/keystore` 语句覆盖率 | 87.2% |
+| `pkg/keystore` 语句覆盖率 | 93.3% |
 | `pkg/replay` 语句覆盖率 | 87.1%（T03 已合入 main，实测覆盖） |
-| `pkg/trust` | 尚未落地，默认在 `ALLOW_MISSING_PKGS` 中，门禁报告 SKIP |
-| 全仓语句覆盖率 | 40.4%（仅报告，P0 完成前不强制 80%） |
+| `pkg/trust` 语句覆盖率 | 93.9%（T02 已合入 main，实测覆盖） |
+| 全仓语句覆盖率 | 49.0%（仅报告，P0 完成前不强制 80%） |
 | fuzz 种子语料 | `pkg/envelope/v2/testdata/fuzz` 4 个畸形输入，门禁校验非空 |
 | `FuzzFraming` 5s smoke | 通过 |
 | `FuzzVerifiedOpen` 5s smoke | 通过 |

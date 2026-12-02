@@ -179,23 +179,47 @@ func issueCmd(args []string) {
 	} else {
 		fmt.Fprintln(os.Stderr, "[!] 未指定 -seed，使用随机临时种子（不可复现，重启即失效）")
 	}
-	signer, err := lease.NewSigner(seed)
+	signer, err := lease.NewSignerWithKID(seed, "nktool-signing")
 	must(err)
+
+	// 临时 X25519 公钥与随机盐，构造完整、可验签的租约。
+	pub, _, err := lease.NewEphemeralPair()
+	must(err)
+	salt := make([]byte, lease.SaltLen)
+	if _, err := rand.Read(salt); err != nil {
+		must(err)
+	}
+	sid := lease.SubjectHash(*card + *device)
+
 	g := lease.Grant{
 		ProtocolVersion: 4,
 		BuildID:         "bld-20261129",
 		ClientVersion:   "1.0",
 		Subject:         lease.SubjectHash(*card),
 		DeviceID:        *device,
-		BindServer:      *server,
+		ServerID:        *server,
+		Session:         sid,
+		KeyVersion:      1,
+		EphemeralPub:    pub,
+		Salt:            salt,
 	}
 	signed, err := signer.Issue(g, time.Now())
 	must(err)
 
-	v, err := lease.NewVerifier(signer.PublicKey())
+	v, err := lease.NewVerifierWithKeys(map[string]ed25519.PublicKey{
+		signer.SigningKID(): signer.PublicKey(),
+	})
 	must(err)
-	// Verify 校验签名 + TTL + 设备/服务器绑定
-	_, err = v.Verify(signed, lease.Expect{BindServer: *server, DeviceID: *device}, time.Now())
+	// Verify 校验签名 + TTL + 设备/服务器/构建/会话/密钥代/临时公钥绑定
+	_, err = v.Verify(signed, lease.Expect{
+		ServerID:     *server,
+		SubjectHash:  lease.SubjectHash(*card),
+		DeviceID:     *device,
+		BuildID:      "bld-20261129",
+		Session:      sid,
+		KeyVersion:   1,
+		EphemeralPub: pub,
+	}, time.Now())
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[!] 验签失败: %v\n", err)
 		os.Exit(1)

@@ -16,7 +16,8 @@
 # 1. 传输加密框架
 go test ./... -race
 go run ./cmd/server -addr :8443
-go run ./cmd/client -server http://127.0.0.1:8443
+# 复制服务端启动日志中的 PINNED_TRUST_ROOT
+APP_TRUST_ROOT=<pinned-root> go run ./cmd/client -server http://127.0.0.1:8443
 
 # 2. EXE 保护框架
 go run ./cmd/packer -in examples/hello/payload.txt \
@@ -25,8 +26,11 @@ NVPROTECT_MASTER=<打印的密钥> go run ./examples/hello
 
 # 3. 加载器架构
 go run ./cmd/server -addr :8443
-go run ./examples/loader -server http://127.0.0.1:8443 -device dev-01
+APP_TRUST_ROOT=<pinned-root> go run ./examples/loader -server http://127.0.0.1:8443 -device dev-01
 ```
+
+客户端把已接受的签名 manifest generation 持久化到用户配置目录；如需在
+测试或隔离环境中覆盖该位置，可设置 `APP_TRUST_STATE=/path/to/state.json`。
 
 ## 包结构
 
@@ -61,9 +65,12 @@ docs/                技术文档
 本实现的密钥全部运行时获取、用完即擦。
 
 ```go
-pair, _ := session.NewEphemeralPair()          // 一次性私钥，不落盘
-sessKey, _ := session.DeriveSession(pair.Private(), peerPub, salt, "ctx")
-// 用完 wipe(sessKey)
+pair, _ := session.NewEphemeralPair()              // 一次性私钥，不落盘
+shared, _ := pair.DeriveShared(peerPub)            // X25519 ECDH，拒绝全零
+keys, _ := session.DeriveTranscriptKeys(shared, salt, session.Info{
+    BuildID: build, ServerID: server, ComponentID: comp, SessionID: sid,
+})
+sessKey := keys.Enc                                 // K_enc，用完 wipe(sessKey)
 ```
 
 ## 技术文档摘要

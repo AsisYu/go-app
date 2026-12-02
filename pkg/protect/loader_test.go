@@ -101,20 +101,15 @@ func TestLoadPropagatesKeyError(t *testing.T) {
 func TestLoadRejectsWhenADisabled(t *testing.T) {
 	l := NewLoader(LoaderConfig{Options: Options{EnableA: false}})
 	if _, err := l.Load(context.Background(), Payload{Cipher: []byte("raw")}); !errors.Is(err, ErrProtectionDisabled) {
-		t.Fatalf("A disabled: got %v, want ErrProtectionDisabled", err)
+		t.Fatalf("expected ErrProtectionDisabled, got %v", err)
 	}
 }
 
 func TestRunRejectsWhenBDisabled(t *testing.T) {
 	vm := &fakeVM{}
-	l := NewLoader(LoaderConfig{
-		Decryptor: &fakeDecryptor{},
-		KeySource: &fakeSource{},
-		VM:        vm,
-		Options:   Options{EnableA: true, EnableB: false},
-	})
-	if err := l.LoadAndRun(context.Background(), Payload{Cipher: []byte("x")}, nil); !errors.Is(err, ErrProtectionDisabled) {
-		t.Fatalf("B disabled: got %v, want ErrProtectionDisabled", err)
+	l := NewLoader(LoaderConfig{VM: vm, Options: Options{EnableB: false}})
+	if err := l.Run(context.Background(), []byte("x"), nil); !errors.Is(err, ErrProtectionDisabled) {
+		t.Fatalf("expected ErrProtectionDisabled, got %v", err)
 	}
 	if vm.ran {
 		t.Fatal("VM must not run when B disabled")
@@ -122,12 +117,8 @@ func TestRunRejectsWhenBDisabled(t *testing.T) {
 }
 
 func TestRunRequiresVM(t *testing.T) {
-	l := NewLoader(LoaderConfig{
-		Decryptor: &fakeDecryptor{},
-		KeySource: &fakeSource{},
-		Options:   Options{EnableA: true, EnableB: true},
-	})
-	if err := l.LoadAndRun(context.Background(), Payload{Cipher: []byte("x")}, nil); err == nil {
+	l := NewLoader(LoaderConfig{Options: Options{EnableB: true}})
+	if err := l.Run(context.Background(), []byte("x"), nil); err == nil {
 		t.Fatal("missing VM must fail")
 	}
 }
@@ -192,7 +183,7 @@ func TestValueConstructors(t *testing.T) {
 
 func TestDefaultOptions(t *testing.T) {
 	o := DefaultOptions()
-	if !o.EnableA || !o.EnableB || !o.Strict {
+	if !o.EnableA || !o.EnableB {
 		t.Fatalf("unexpected defaults: %+v", o)
 	}
 	if o.VMLevel < 1 || o.VMLevel > 3 {

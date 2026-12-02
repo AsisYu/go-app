@@ -9,9 +9,9 @@ COVERAGE_MIN="${COVERAGE_MIN:-80}"
 FUZZ_TIME="${FUZZ_TIME:-5s}"
 RUN_FUZZ="${RUN_FUZZ:-1}"
 
-# Packages whose statement coverage is part of the Envelope v2 gate.  pkg/trust
-# has not merged yet, so it is listed in ALLOW_MISSING_PKGS below; every other
-# entry must be present and measured or the gate fails.
+# Packages whose statement coverage is part of the Envelope v2 gate.  Every
+# entry must be present and measured or the gate fails.  pkg/keystore,
+# pkg/replay and pkg/trust have all merged, so nothing is allowed to be missing.
 COVERAGE_PKGS=(
   ./pkg/envelope/v2
   ./pkg/keystore
@@ -22,16 +22,15 @@ COVERAGE_PKGS=(
 # Packages whose directory may legitimately be absent from the coverage gate
 # because their milestone has not landed.  A missing package that is NOT in this
 # list fails the gate, so the gate can never silently shrink its coverage
-# surface.  Keep this empty once every COVERAGE_PKGS entry has merged.
+# surface.  Every COVERAGE_PKGS entry has now merged, so the default is empty:
+# no package may be missing.
 #
-# `${VAR-default}` (no colon) is deliberate: an explicitly empty value means
-# "no package may be missing", which is stricter than the default and must not
-# be collapsed back to the default.
-ALLOW_MISSING_PKGS="${ALLOW_MISSING_PKGS-./pkg/trust}"
+# `${VAR-default}` (no colon) keeps an explicitly empty value empty instead of
+# substituting a fallback, so `ALLOW_MISSING_PKGS=` stays "no package may be
+# missing".
+ALLOW_MISSING_PKGS="${ALLOW_MISSING_PKGS-}"
 
-declare -A MISSING_REASON=(
-  [./pkg/trust]='T02 keystore/trust milestone has not merged'
-)
+declare -A MISSING_REASON=()
 
 # The gate honors exactly the knobs named here.  Any other environment variable
 # that looks like a gate knob (COVERAGE_*/FUZZ_*/SKIP_*/ALLOW_*/GATE_*) is

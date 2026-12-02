@@ -1,14 +1,11 @@
 // Command app-client 是真实用户会拿到的 exe。
 //
-// 这个二进制里【没有任何业务逻辑】。它只做五件事：
-//  1. 向服务端取验签公钥
+// 这个二进制里【没有任何业务逻辑】。它只做：
+//  1. 预置验签信任根
 //  2. 用卡密换租约
-//  3. 请求加密脚本
-//  4. 验签 → 解密 → 交给 JS 引擎执行
-//  5. 把执行结果上报
-//
-// 业务逻辑（喊话、扫描、挖掘……）全部在服务端，每次启动时才下发。
-// 反编译这个 exe 拿不到任何功能实现。
+//  3. 请求 envelope/v2 加密程序
+//  4. envelope/v2 验签 + 解密
+//  5. 交给受控的 JS 引擎执行并上报
 package main
 
 import (
@@ -24,8 +21,10 @@ import (
 	"os"
 	goruntime "runtime"
 	"strings"
+	"sync"
 	"time"
 
+	envelopev2 "github.com/AsisYu/go-app/pkg/envelope/v2"
 	apprt "github.com/AsisYu/go-app/pkg/runtime"
 	runtimejs "github.com/AsisYu/go-app/pkg/runtime/js"
 )
@@ -42,12 +41,23 @@ func main() {
 	script := flag.String("script", "chat.js", "要执行的脚本")
 	verbose := flag.Bool("v", false, "详细日志")
 	showVer := flag.Bool("version", false, "显示版本")
+	maxmem := flag.Int("maxmem", 0, "限制进程地址空间上限（MiB，0=不限制；仅 Linux 生效）")
 	flag.Parse()
 
 	if *showVer {
 		fmt.Printf("app-client %s (build %s, %s/%s)\n", version, buildID, goruntime.GOOS, goruntime.GOARCH)
 		return
 	}
+
+	// -maxmem 用 RLIMIT_AS 给进程设一个粗粒度地址空间上限，作为 goja 无硬堆上限
+	// 的兜底。它不是完整内存隔离：脚本触顶后通常是分配失败导致进程终止，而不是
+	// 一个可恢复的拒绝错误。
+	if *maxmem > 0 {
+		if err := applyMemoryLimit(int64(*maxmem) << 20); err != nil {
+			fmt.Printf("[警告] 无法应用内存上限: %v\n", err)
+		}
+	}
+
 	if *card == "" {
 		*card = os.Getenv("APP_CARD")
 	}
@@ -92,35 +102,45 @@ func main() {
 	}
 	fmt.Printf("[2/5] 卡密验证通过，会话: %s\n", shorten(lease.SessionID, 12))
 
-	// 3. 请求脚本
+	// 3. 请求 envelope/v2 程序
 	progress := "正在下发业务逻辑"
 	if *verbose {
 		progress += " (" + *script + ")"
 	}
 	fmt.Printf("[3/5] %s...\n", progress)
 
-	// 4. 组装加载器
+	blob, err := fetchProgram(ctx, *server, *device, buildID, nonce(), []string{"general", "chat"}, *script)
+	if err != nil {
+		fatalf("获取程序失败: %v", err)
+	}
+
+	// 4. envelope/v2 验签 + 解密；只有 VerifiedPayload 能进入执行路径。
+	//    解密密钥来自已验签的租约，绝不再走无鉴权的 /program/key。
+	verifier := envelopev2.NewVerifier(envelopev2.TrustBundle{
+		VerifyKeys: map[string]ed25519.PublicKey{string(pub): pub},
+		SigningScopes: map[string]envelopev2.SigningScope{
+			string(pub): {
+				ComponentIDs: []string{"app"},
+				ArtifactIDs:  []string{"chat.js"},
+				EngineIDs:    []string{"goja/es"},
+				PayloadKinds: []string{"script"},
+			},
+		},
+		Resolver: &leaseKeyResolver{key: lease.decryptKey},
+		Replay:   newMemReplay(),
+	})
+	vp, err := verifier.VerifyAndOpen(ctx, blob)
+	if err != nil {
+		fatalf("envelope/v2 校验失败: %v", err)
+	}
+
 	host := newHost(newReporter(*server, *device))
 	engine := runtimejs.New()
 	engine.Timeout = 30 * time.Second
 
-	loader := apprt.New(apprt.Config{
-		Engine: engine,
-		Fetcher: &httpFetcher{
-			base: *server, card: *card, device: *device, script: *script,
-			lease: lease,
-		},
-		Verifier: &ed25519Verifier{pub: pub},
-		Host:     host,
-		Strict:   true,
-	})
-
+	loader := apprt.New(apprt.Config{Engine: engine, Host: host})
 	start := time.Now()
-	if err := loader.Boot(ctx, apprt.FetchRequest{
-		DeviceID: *device,
-		BuildID:  buildID,
-		Nonce:    nonce(),
-	}); err != nil {
+	if err := loader.Execute(ctx, vp); err != nil {
 		fatalf("启动失败: %v", err)
 	}
 	elapsed := time.Since(start)
@@ -257,54 +277,42 @@ func decryptKeyFromLeasePayload(payload []byte) ([]byte, error) {
 	return key, nil
 }
 
-// httpFetcher 实现 apprt.Fetcher。
-type httpFetcher struct {
-	base   string
-	card   string
-	device string
-	script string
-	lease  *leaseResp
-}
-
-func (f *httpFetcher) Name() string { return "http/app-v1" }
-
-func (f *httpFetcher) Fetch(ctx context.Context, _ apprt.FetchRequest) (apprt.SignedPayload, error) {
-	var out apprt.SignedPayload
+func fetchProgram(ctx context.Context, base, device, build, nonce string, caps []string, script string) ([]byte, error) {
+	var out struct {
+		Envelope string `json:"envelope"`
+	}
 	body := map[string]any{
-		"script_name": f.script,
-		"device_id":   f.device,
+		"device_id":   device,
+		"build_id":    build,
+		"nonce":       nonce,
+		"caps":        caps,
+		"script_name": script,
 	}
-	if err := postJSON(ctx, f.base+"/program", body, &out); err != nil {
-		return out, err
+	if err := postJSON(ctx, base+"/program", body, &out); err != nil {
+		return nil, err
 	}
-	return out, nil
+	return base64.RawURLEncoding.DecodeString(out.Envelope)
 }
 
-func (f *httpFetcher) Key(ctx context.Context, p apprt.SignedPayload) ([]byte, error) {
-	// 解密密钥来自已验签的租约，不再调用无鉴权的 /program/key 取密钥。
-	if len(f.lease.decryptKey) != 32 {
-		return nil, fmt.Errorf("租约未包含 32 字节解密密钥")
-	}
-	return f.lease.decryptKey, nil
+// leaseKeyResolver 把 envelope/v2 的解密密钥解析锚定到已验签租约里的密钥。
+// 不再调用无鉴权的 /program/key，因此不存在「用别人载荷换密钥」的攻击面。
+type leaseKeyResolver struct {
+	key []byte
 }
 
-// ────────────────────────────────────────────────────────
-// 验签
-// ────────────────────────────────────────────────────────
+func (r *leaseKeyResolver) State(context.Context, []byte, uint64) (envelopev2.KeyState, error) {
+	return envelopev2.KeyActive, nil
+}
 
-type ed25519Verifier struct{ pub ed25519.PublicKey }
-
-func (v *ed25519Verifier) Name() string { return "ed25519/v1" }
-
-func (v *ed25519Verifier) Verify(payload, sig []byte) error {
-	if !ed25519.Verify(v.pub, payload, sig) {
-		return fmt.Errorf("签名无效")
+func (r *leaseKeyResolver) Resolve(context.Context, []byte, uint64) ([]byte, error) {
+	if len(r.key) != envelopev2.KeyLen {
+		return nil, fmt.Errorf("租约解密密钥长度 %d", len(r.key))
 	}
-	return nil
+	return append([]byte(nil), r.key...), nil
 }
 
 // ────────────────────────────────────────────────────────
-// 宿主能力（这里只做日志与上报，不含业务逻辑）
+// 宿主能力（只暴露受控白名单，默认拒绝）
 // ────────────────────────────────────────────────────────
 
 type logLine struct{ level, msg string }
@@ -321,48 +329,66 @@ func newHost(r *reporter) *host { return &host{reporter: r} }
 func (h *host) Now() time.Time { return time.Now() }
 
 func (h *host) Log(level, msg string) {
-	h.logs = append(h.logs, logLine{level, msg})
+	h.logs = append(h.logs, logLine{level: sanitize(level, 32), msg: sanitize(msg, 4<<10)})
 }
 
-// Call 是脚本能触达的全部能力。每个函数都只是模拟实现 ——
-// 真实版本应替换为对目标进程的操作。
-func (h *host) Call(name string, args []any) (any, error) {
+func (h *host) Call(name string, args []apprt.Value) (apprt.Value, error) {
 	h.calls++
+	if len(args) > apprt.MaxHostArgs {
+		return apprt.Value{}, apprt.ErrHostArgLimit
+	}
 	switch name {
+	case "greet":
+		if len(args) > 0 && args[0].Kind == apprt.KindString {
+			return apprt.String("hello, " + args[0].Str), nil
+		}
+		return apprt.String("hello"), nil
+	case "sum":
+		var total int64
+		for _, a := range args {
+			if a.Kind != apprt.KindInt {
+				return apprt.Value{}, apprt.ErrHostArgType
+			}
+			total += a.Int
+		}
+		return apprt.Int(total), nil
 	case "get_session":
-		return map[string]any{
-			"player_name": "DemoPlayer",
-			"server":      "demo-server",
-		}, nil
-	case "chat_cooldown":
-		return map[string]any{"sec": 0, "remain": 5}, nil
+		return apprt.String("TestPlayer"), nil
+	case "chat_cooldown_seconds":
+		return apprt.Int(5), nil
+	case "chat_cooldown_remaining":
+		return apprt.Int(3), nil
 	case "send_chat":
-		text := argString(args, 0)
-		return map[string]any{"ok": true, "msg": "已发送: " + text}, nil
+		if len(args) != 1 || args[0].Kind != apprt.KindString {
+			return apprt.Value{}, apprt.ErrHostArgType
+		}
+		return apprt.String("已发送: " + args[0].Str), nil
 	case "scan_region":
-		return map[string]any{"found": 7, "ms": 6}, nil
+		if len(args) != 1 || args[0].Kind != apprt.KindInt {
+			return apprt.Value{}, apprt.ErrHostArgType
+		}
+		return apprt.Int(7), nil
+	case "scan_region_ms":
+		return apprt.Int(12), nil
 	case "report":
 		h.reports++
 		if h.reporter != nil {
-			var data any
-			if len(args) > 0 {
-				data = args[0]
+			data := make(map[string]any, 3)
+			if len(args) > 0 && args[0].Kind == apprt.KindBool {
+				data["ok"] = args[0].Bool
+			}
+			if len(args) > 1 && args[1].Kind == apprt.KindBool {
+				data["chat"] = args[1].Bool
+			}
+			if len(args) > 2 && args[2].Kind == apprt.KindInt {
+				data["ores"] = args[2].Int
 			}
 			h.reporter.Send(data)
 		}
-		return map[string]any{"ok": true}, nil
+		return apprt.Bool(true), nil
+	default:
+		return apprt.Value{}, fmt.Errorf("%w: %s", apprt.ErrUnknownCapability, name)
 	}
-	return nil, fmt.Errorf("未知宿主函数: %s", name)
-}
-
-func argString(args []any, i int) string {
-	if i >= len(args) {
-		return ""
-	}
-	if s, ok := args[i].(string); ok {
-		return s
-	}
-	return fmt.Sprintf("%v", args[i])
 }
 
 // reporter 把脚本结果发回服务端。
@@ -433,7 +459,6 @@ func postJSON(ctx context.Context, url string, in, out any) error {
 	return json.Unmarshal(body, out)
 }
 
-// machineID 生成稳定的机器指纹（不含任何个人信息）。
 func machineID() string {
 	var parts []string
 	if h, err := os.Hostname(); err == nil {
@@ -441,9 +466,7 @@ func machineID() string {
 	}
 	parts = append(parts, goruntime.GOOS, goruntime.GOARCH)
 	seed := strings.Join(parts, "|")
-	// 简单确定性哈希
-	sum := sha256Sum([]byte(seed))
-	return base64.RawURLEncoding.EncodeToString(sum[:16])
+	return base64.RawURLEncoding.EncodeToString(sha256Sum([]byte(seed))[:16])
 }
 
 func nonce() string {
@@ -478,4 +501,56 @@ func pad(s string, n int) string {
 func fatalf(format string, args ...any) {
 	fmt.Printf("\n[错误] "+format+"\n", args...)
 	os.Exit(1)
+}
+
+func sanitize(s string, max int) string {
+	if len(s) > max {
+		s = s[:max]
+	}
+	out := make([]rune, 0, len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		out = append(out, r)
+	}
+	return string(out)
+}
+
+// memReplay 是 envelope/v2 的进程内 ReplayStore。
+type memReplay struct {
+	mu        sync.Mutex
+	nonceSeen map[string]bool
+	maxSeq    map[string]uint64
+}
+
+func newMemReplay() *memReplay {
+	return &memReplay{nonceSeen: make(map[string]bool), maxSeq: make(map[string]uint64)}
+}
+
+func (m *memReplay) Reserve(_ context.Context, id envelopev2.ReplayIdentity, nonce []byte, seq uint64) (envelopev2.ReplayReservation, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ik := string(id.KeyKID) + "/" + fmt.Sprint(id.KeyEpoch) + "/" + id.SessionID
+	nk := ik + "/" + string(nonce)
+	if m.nonceSeen[nk] {
+		return envelopev2.ReplayReservation{}, envelopev2.ErrReplay
+	}
+	if prev, ok := m.maxSeq[ik]; ok && seq <= prev {
+		return envelopev2.ReplayReservation{}, envelopev2.ErrSeq
+	}
+	m.nonceSeen[nk] = true
+	m.maxSeq[ik] = seq
+	return envelopev2.ReplayReservation{}, nil
+}
+
+func (m *memReplay) Commit(_ context.Context, r envelopev2.ReplayReservation) error {
+	// 内存实现里 Reserve 已经把 nonce/seq 记为已占用，提交无需额外动作。
+	return nil
+}
+
+func (m *memReplay) Rollback(_ context.Context, r envelopev2.ReplayReservation) error {
+	// 刻意不回滚（过度保留）：校验失败的 nonce/seq 不释放，后续同名 nonce/seq
+	// 会被拒绝。这是防重放方向的保守取舍，并非重放风险。
+	return nil
 }

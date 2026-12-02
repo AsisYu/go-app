@@ -1,19 +1,8 @@
 // Command loader 演示「exe 只是加载器」架构。
 //
-// 磁盘上的这个 exe 里没有任何业务逻辑，只有：
-//   - 服务端 Ed25519 公钥（可公开）
-//   - 一个受控的 JS 引擎
-//   - 请求 / 验签 / 解密 / 执行 的骨架
-//
-// 业务逻辑由服务端每次启动时下发，加密 + 签名。
-//
-// 运行：
-//
-//	# 1. 启动下发服务（另一个终端）
-//	server -addr :8443
-//
-//	# 2. 取公钥并配给加载器
-//	loader -server http://127.0.0.1:8443 -device dev-01
+// 磁盘上的这个 exe 里没有任何业务逻辑。业务逻辑由服务端每次启动时下发，
+// 客户端只用带外预置的 Ed25519 root 校验签名 manifest，再通过 envelope/v2
+// 验签解密后进入受控引擎执行。
 package main
 
 import (
@@ -21,6 +10,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -28,12 +18,16 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
+	"sync"
 	"time"
 
-	"github.com/AsisYu/go-app/pkg/lease"
+	envelopev2 "github.com/AsisYu/go-app/pkg/envelope/v2"
 	"github.com/AsisYu/go-app/pkg/runtime"
 	runtimefake "github.com/AsisYu/go-app/pkg/runtime/fake"
 	runtimejs "github.com/AsisYu/go-app/pkg/runtime/js"
+	"github.com/AsisYu/go-app/pkg/trust"
 )
 
 func main() {
@@ -42,79 +36,69 @@ func main() {
 	build := flag.String("build", "build-20260101", "客户端构建标识")
 	engineName := flag.String("engine", "goja", "脚本引擎：goja | fake")
 	timeout := flag.Duration("timeout", 10*time.Second, "单次执行超时")
+	trustRoot := flag.String("trust-root", os.Getenv("APP_TRUST_ROOT"), "pinned base64url Ed25519 signing root")
 	flag.Parse()
 
-	if err := run(loaderOptions{
-		server:     *server,
-		device:     *device,
-		build:      *build,
-		engineName: *engineName,
-		timeout:    *timeout,
-	}); err != nil {
-		log.Fatal(err)
-	}
-}
-
-type loaderOptions struct {
-	server     string
-	device     string
-	build      string
-	engineName string
-	timeout    time.Duration
-}
-
-func run(opts loaderOptions) error {
-	// 1. 取服务端公钥（这一步是唯一信任传递：公钥本身可公开）
-	pubB64, err := fetchPubKey(opts.server)
+	// 1. 只从带外预置的 root 建立信任，并通过签名 manifest 发现 signing kids。
+	rootPub, err := parseTrustRoot(*trustRoot)
 	if err != nil {
-		return fmt.Errorf("[boot] 取公钥失败: %w", err)
+		log.Fatalf("[boot] 信任根无效: %v", err)
 	}
-	pubRaw, err := base64.RawURLEncoding.DecodeString(pubB64)
-	if err != nil || len(pubRaw) != ed25519.PublicKeySize {
-		return fmt.Errorf("[boot] 公钥格式无效")
-	}
-	pub := ed25519.PublicKey(pubRaw)
-	verifier, err := lease.NewVerifierB64(pubB64)
+	signingKeys, err := fetchSigningKeys(*server, rootPub)
 	if err != nil {
-		return fmt.Errorf("[boot] 公钥无效: %w", err)
+		log.Fatalf("[boot] 签名 manifest 校验失败: %v", err)
 	}
-	fmt.Printf("[boot] 服务端公钥: %s...\n", pubB64[:16])
-
-	// 2. 选择引擎
-	var engine runtime.Engine
-	switch opts.engineName {
-	case "fake":
-		engine = runtimefake.New()
-	default:
-		e := runtimejs.New()
-		e.Timeout = opts.timeout
-		engine = e
-	}
-	fmt.Printf("[boot] 引擎: %s\n", engine.Name())
-
-	// 3. 组装加载器
-	host := &hostBridge{}
-	loader := runtime.New(runtime.Config{
-		Engine:   engine,
-		Fetcher:  &httpFetcher{base: opts.server, device: opts.device, build: opts.build, pub: pub},
-		Verifier: &verifierAdapter{v: verifier},
-		Host:     host,
-		Strict:   true,
-	})
+	fmt.Printf("[boot] 信任根: %s...\n", base64.RawURLEncoding.EncodeToString(rootPub)[:16])
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	req := runtime.FetchRequest{
-		DeviceID: opts.device,
-		BuildID:  opts.build,
-		Nonce:    randomNonce(),
-		Caps:     []string{"general", "chat"},
+	// 2. 选择引擎
+	var engine runtime.Engine
+	switch *engineName {
+	case "fake":
+		engine = runtimefake.New()
+	default:
+		e := runtimejs.New()
+		e.Timeout = *timeout
+		engine = e
+	}
+	fmt.Printf("[boot] 引擎: %s\n", engine.Name())
+
+	// 3. 请求并验证 envelope/v2 程序
+	blob, err := fetchProgram(ctx, *server, *device, *build, randomNonce())
+	if err != nil {
+		log.Fatalf("[fail] 获取程序: %v", err)
+	}
+	verifier := envelopev2.NewVerifier(envelopev2.TrustBundle{
+		VerifyKeys: signingKeys,
+		SigningScopes: func() map[string]envelopev2.SigningScope {
+			scopes := make(map[string]envelopev2.SigningScope, len(signingKeys))
+			for kid := range signingKeys {
+				scopes[kid] = envelopev2.SigningScope{
+					ComponentIDs: []string{"program"},
+					ArtifactIDs:  []string{"main", "chat"},
+					EngineIDs:    []string{"goja", "goja/es"},
+					PayloadKinds: []string{"script"},
+				}
+			}
+			return scopes
+		}(),
+		Resolver: &programKeyResolver{base: *server},
+		Replay:   newMemReplay(),
+	})
+	vp, err := verifier.VerifyAndOpen(ctx, blob)
+	if err != nil {
+		log.Fatalf("[fail] envelope/v2: %v", err)
 	}
 
+	// 4. 执行已验证的明文
+	host := &hostBridge{}
+	loader := runtime.New(runtime.Config{Engine: engine, Host: host})
+
 	fmt.Println("[boot] 开始启动流程")
-	if err := loader.Boot(ctx, req); err != nil {
-		return fmt.Errorf("[fail] %w", err)
+	if err := loader.Execute(ctx, vp); err != nil {
+		log.Fatalf("[fail] %v", err)
 	}
 
 	fmt.Printf("[done] 执行完成，宿主调用 %d 次，日志 %d 条\n",
@@ -122,154 +106,128 @@ func run(opts loaderOptions) error {
 	for _, l := range host.logs {
 		fmt.Printf("       [%s] %s\n", l.level, l.msg)
 	}
-	return nil
 }
 
-// hostBridge 是脚本可见的宿主能力实现。
+type logLine struct{ level, msg string }
+
+// hostBridge 是脚本可见的宿主能力实现。未注册能力默认拒绝。
 type hostBridge struct {
 	logs  []logLine
 	calls int
 }
 
-type logLine struct{ level, msg string }
-
-func (h *hostBridge) Call(name string, args []any) (any, error) {
+func (h *hostBridge) Call(name string, args []runtime.Value) (runtime.Value, error) {
 	h.calls++
+	if len(args) > runtime.MaxHostArgs {
+		return runtime.Value{}, runtime.ErrHostArgLimit
+	}
 	switch name {
 	case "greet":
-		if len(args) > 0 {
-			return fmt.Sprintf("hello, %v", args[0]), nil
+		if len(args) > 0 && args[0].Kind == runtime.KindString {
+			return runtime.String("hello, " + args[0].Str), nil
 		}
-		return "hello", nil
+		return runtime.String("hello"), nil
 	case "sum":
-		// goja 的数字可能以 int64 或 float64 导出，两种都要处理
-		var total float64
+		var total int64
 		for _, a := range args {
-			switch v := a.(type) {
-			case float64:
-				total += v
-			case int64:
-				total += float64(v)
-			case int:
-				total += float64(v)
+			if a.Kind != runtime.KindInt {
+				return runtime.Value{}, runtime.ErrHostArgType
 			}
+			total += a.Int
 		}
-		return total, nil
+		return runtime.Int(total), nil
 	default:
-		return nil, fmt.Errorf("unknown host function %q", name)
+		return runtime.Value{}, fmt.Errorf("%w: %q", runtime.ErrUnknownCapability, name)
 	}
 }
 
 func (h *hostBridge) Log(level, msg string) {
-	h.logs = append(h.logs, logLine{level, msg})
+	h.logs = append(h.logs, logLine{level: sanitize(level, 32), msg: sanitize(msg, runtime.MaxLogBytes)})
 }
 
 func (h *hostBridge) Now() time.Time { return time.Now() }
-
 func (h *hostBridge) callCount() int { return h.calls }
 
-// verifierAdapter 把 lease.Verifier 适配到 runtime.Verifier。
-type verifierAdapter struct {
-	v *lease.Verifier
+func sanitize(s string, max int) string {
+	if len(s) > max {
+		s = s[:max]
+	}
+	out := make([]rune, 0, len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		out = append(out, r)
+	}
+	return string(out)
 }
 
-func (a *verifierAdapter) Name() string { return "ed25519/lease" }
-
-func (a *verifierAdapter) Verify(payload, signature []byte) error {
-	// 复用 lease 的签名语义：对原始字节验签
-	return a.v.VerifyRaw(payload, signature)
-}
-
-// ────────────────────────────────────────────────────────────────
-// HTTP 实现
-// ────────────────────────────────────────────────────────────────
-
-// httpFetcher 通过 HTTP 向服务端请求载荷与密钥。
-type httpFetcher struct {
-	base   string
-	device string
-	build  string
-	pub    ed25519.PublicKey
-}
-
-func (f *httpFetcher) Name() string { return "http/v1" }
-
-// Fetch 请求本次启动应下发的载荷。
-func (f *httpFetcher) Fetch(ctx context.Context, req runtime.FetchRequest) (runtime.SignedPayload, error) {
-	var out runtime.SignedPayload
-	body := map[string]any{
-		"device_id": req.DeviceID,
-		"build_id":  req.BuildID,
-		"nonce":     req.Nonce,
-		"caps":      req.Caps,
+func parseTrustRoot(encoded string) (ed25519.PublicKey, error) {
+	if encoded == "" {
+		return nil, fmt.Errorf("pass -trust-root or set APP_TRUST_ROOT")
 	}
-	if err := postJSON(ctx, f.base+"/program", body, &out); err != nil {
-		return out, err
-	}
-	return out, nil
-}
-
-// Key 请求由服务端签名的短期密钥租约。
-func (f *httpFetcher) Key(ctx context.Context, p runtime.SignedPayload) ([]byte, error) {
-	var resp struct {
-		Lease struct {
-			Payload   string `json:"payload"`
-			Signature string `json:"signature"`
-		} `json:"lease"`
-		Error string `json:"error"`
-	}
-	body := map[string]any{
-		"key_ref":   p.KeyRef,
-		"payload":   p.Payload,
-		"device_id": f.device,
-		"build_id":  f.build,
-	}
-	if err := postJSON(ctx, f.base+"/program/key", body, &resp); err != nil {
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
 		return nil, err
 	}
-	if resp.Error != "" {
-		return nil, fmt.Errorf("key denied: %s", resp.Error)
+	if len(raw) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("root must be %d bytes", ed25519.PublicKeySize)
 	}
-	payload, err := base64.RawURLEncoding.DecodeString(resp.Lease.Payload)
+	return ed25519.PublicKey(raw), nil
+}
+
+func fetchSigningKeys(base string, pinnedRoot ed25519.PublicKey) (map[string]ed25519.PublicKey, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/signing/keys", nil)
 	if err != nil {
-		return nil, fmt.Errorf("key lease payload decode: %w", err)
+		return nil, err
 	}
-	signature, err := base64.RawURLEncoding.DecodeString(resp.Lease.Signature)
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("key lease signature decode: %w", err)
+		return nil, err
 	}
-	if !ed25519.Verify(f.pub, payload, signature) {
-		return nil, fmt.Errorf("key lease signature invalid")
+	defer resp.Body.Close()
+	var out struct {
+		Manifest trust.SigningManifest `json:"manifest"`
 	}
-	var grant struct {
-		KeyKID   string `json:"key_kid"`
-		KeyEpoch uint64 `json:"key_epoch"`
-		KeyRef   string `json:"key_ref"`
-		DeviceID string `json:"device_id"`
-		BuildID  string `json:"build_id"`
-		Key      string `json:"key"`
-		NotAfter int64  `json:"not_after"`
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(&out); err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(payload, &grant); err != nil {
-		return nil, fmt.Errorf("key lease parse: %w", err)
-	}
-	if grant.KeyKID != p.KeyKID || grant.KeyEpoch != p.KeyEpoch {
-		return nil, fmt.Errorf("key lease identity mismatch")
-	}
-	if grant.KeyRef != p.KeyRef || grant.DeviceID != f.device || grant.BuildID != f.build {
-		return nil, fmt.Errorf("key lease binding mismatch")
-	}
-	if time.Now().Unix() > grant.NotAfter {
-		return nil, fmt.Errorf("key lease expired")
-	}
-	key, err := base64.RawURLEncoding.DecodeString(grant.Key)
+
+	statePath, err := loaderManifestStatePath(pinnedRoot)
 	if err != nil {
-		return nil, fmt.Errorf("key decode: %w", err)
+		return nil, err
 	}
-	if len(key) != 32 {
-		return nil, fmt.Errorf("key length %d", len(key))
+	return trust.NewManifestState(statePath).Accept(pinnedRoot, out.Manifest, time.Now())
+}
+
+func loaderManifestStatePath(root ed25519.PublicKey) (string, error) {
+	if path := os.Getenv("APP_TRUST_STATE"); path != "" {
+		return path, nil
 	}
-	return key, nil
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("trust manifest state directory: %w", err)
+	}
+	sum := sha256.Sum256(root)
+	return filepath.Join(dir, "go-app", fmt.Sprintf("trust-%x.json", sum[:8])), nil
+}
+
+func fetchProgram(ctx context.Context, base, device, build, nonce string) ([]byte, error) {
+	var out struct {
+		Envelope string `json:"envelope"`
+	}
+	body := map[string]any{
+		"device_id": device,
+		"build_id":  build,
+		"nonce":     nonce,
+		"caps":      []string{"general", "chat"},
+	}
+	if err := postJSON(ctx, base+"/program", body, &out); err != nil {
+		return nil, err
+	}
+	return base64.RawURLEncoding.DecodeString(out.Envelope)
 }
 
 func postJSON(ctx context.Context, url string, body any, out any) error {
@@ -284,7 +242,7 @@ func postJSON(ctx context.Context, url string, body any, out any) error {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Cache-Control", "no-store")
 
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
 	if err != nil {
 		return err
 	}
@@ -300,38 +258,95 @@ func postJSON(ctx context.Context, url string, body any, out any) error {
 	return json.Unmarshal(data, out)
 }
 
-// fetchPubKey 从服务端取验签公钥。
-func fetchPubKey(base string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/pubkey", nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-
-	var out struct {
-		PublicKey string `json:"public_key"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(&out); err != nil {
-		return "", err
-	}
-	if out.PublicKey == "" {
-		return "", fmt.Errorf("empty public key")
-	}
-	return out.PublicKey, nil
+type programKeyResolver struct {
+	base string
 }
 
-// randomNonce 生成请求绑定随机数。
+func (r *programKeyResolver) State(ctx context.Context, keyKID []byte, keyEpoch uint64) (envelopev2.KeyState, error) {
+	var out struct {
+		State string `json:"state"`
+		Error string `json:"error"`
+	}
+	if err := postJSON(ctx, r.base+"/program/key", map[string]any{"key_kid": string(keyKID), "key_epoch": keyEpoch}, &out); err != nil {
+		return 0, err
+	}
+	if out.Error != "" {
+		return 0, fmt.Errorf("key resolver: %s", out.Error)
+	}
+	switch out.State {
+	case "active":
+		return envelopev2.KeyActive, nil
+	case "decrypt-only":
+		return envelopev2.KeyDecryptOnly, nil
+	default:
+		return 0, fmt.Errorf("unknown key state %q", out.State)
+	}
+}
+
+func (r *programKeyResolver) Resolve(ctx context.Context, keyKID []byte, keyEpoch uint64) ([]byte, error) {
+	var out struct {
+		Key   string `json:"key"`
+		Error string `json:"error"`
+	}
+	if err := postJSON(ctx, r.base+"/program/key", map[string]any{"key_kid": string(keyKID), "key_epoch": keyEpoch}, &out); err != nil {
+		return nil, err
+	}
+	if out.Error != "" {
+		return nil, fmt.Errorf("key resolver: %s", out.Error)
+	}
+	key, err := base64.RawURLEncoding.DecodeString(out.Key)
+	if err != nil {
+		return nil, err
+	}
+	if len(key) != envelopev2.KeyLen {
+		return nil, fmt.Errorf("key length %d", len(key))
+	}
+	return key, nil
+}
+
 func randomNonce() string {
 	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		log.Fatalf("nonce: %v", err)
+	if _, err := randRead(b); err != nil {
+		return fmt.Sprintf("%d", time.Now().UnixNano())
 	}
 	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func randRead(b []byte) (int, error) { return rand.Read(b) }
+
+// memReplay 是 envelope/v2 的进程内 ReplayStore。
+type memReplay struct {
+	mu        sync.Mutex
+	nonceSeen map[string]bool
+	maxSeq    map[string]uint64
+}
+
+func newMemReplay() *memReplay {
+	return &memReplay{nonceSeen: make(map[string]bool), maxSeq: make(map[string]uint64)}
+}
+
+func (m *memReplay) Reserve(_ context.Context, id envelopev2.ReplayIdentity, nonce []byte, seq uint64) (envelopev2.ReplayReservation, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ik := string(id.KeyKID) + "/" + fmt.Sprint(id.KeyEpoch) + "/" + id.SessionID
+	nk := ik + "/" + string(nonce)
+	if m.nonceSeen[nk] {
+		return envelopev2.ReplayReservation{}, envelopev2.ErrReplay
+	}
+	if prev, ok := m.maxSeq[ik]; ok && seq <= prev {
+		return envelopev2.ReplayReservation{}, envelopev2.ErrSeq
+	}
+	m.nonceSeen[nk] = true
+	m.maxSeq[ik] = seq
+	return envelopev2.ReplayReservation{}, nil
+}
+
+func (m *memReplay) Commit(_ context.Context, r envelopev2.ReplayReservation) error {
+	// 内存实现里 Reserve 已经把 nonce/seq 记为已占用，提交无需额外动作。
+	return nil
+}
+
+func (m *memReplay) Rollback(_ context.Context, r envelopev2.ReplayReservation) error {
+	// 刻意不回滚（过度保留）：失败信封的 nonce/seq 仍保留，防重放方向保守取舍。
+	return nil
 }

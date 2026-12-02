@@ -1,6 +1,6 @@
 // Command featuretest 演示完整的功能测试链路：
 //
-//	服务端签发租约 → 下发加密脚本 → 客户端验签 → 解密 → 执行 → 上报
+//	服务端签发 envelope/v2 → 客户端验签解密 → 执行 → 上报
 //
 // 所有宿主能力都是模拟实现，不触碰任何真实进程或游戏。
 package main
@@ -9,17 +9,17 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
 	"log"
 	"os"
 	"sync"
 	"time"
 
+	envelopev2 "github.com/AsisYu/go-app/pkg/envelope/v2"
 	"github.com/AsisYu/go-app/pkg/runtime"
 	runtimejs "github.com/AsisYu/go-app/pkg/runtime/js"
-	protoa "github.com/AsisYu/go-app/pkg/protect/a"
 )
 
 func main() {
@@ -32,67 +32,78 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-
-	master := make([]byte, 32)
-	rand.Read(master)
-	fmt.Printf("[服务端] 主密钥: %s...\n", base64.RawURLEncoding.EncodeToString(master)[:16])
+	key := make([]byte, envelopev2.KeyLen)
+	rand.Read(key)
 	fmt.Printf("[服务端] 公钥:   %s...\n", base64.RawURLEncoding.EncodeToString(pub)[:16])
 
-	// ── 2. 服务端侧：加密脚本 + 签名 ──
+	// ── 2. 服务端侧：读取脚本并组装 envelope/v2 Context ──
 	script, err := os.ReadFile("examples/featuretest/script.js")
 	if err != nil {
 		log.Fatalf("读脚本: %v", err)
 	}
-	enc := protoa.New()
-	packed, err := enc.PackWith(master, script, "feature/test", nil)
+	sealer, err := envelopev2.NewSealer(priv, key)
 	if err != nil {
-		log.Fatalf("加密: %v", err)
+		log.Fatalf("构造 sealer: %v", err)
 	}
-	sig := ed25519.Sign(priv, packed.Cipher)
-	fmt.Printf("[服务端] 脚本 %d 字节 → 密文 %d 字节\n", len(script), len(packed.Cipher))
-	fmt.Printf("[服务端] 已签名（Ed25519，%d 字节）\n", len(sig))
+	sealer = sealer.WithNonceStore(newMemNonceStore())
 
-	// ── 3. 服务端侧：组装下发内容 ──
-	body := runtime.SignedPayload{
-		Payload:   base64.RawURLEncoding.EncodeToString(packed.Cipher),
-		Signature: base64.RawURLEncoding.EncodeToString(sig),
-		KeyRef:    packed.KeyRef,
-		NotAfter:  time.Now().Add(10 * time.Minute).Unix(),
-		SessionID: "sess_" + base64.RawURLEncoding.EncodeToString(master[:6]),
+	capsDigest := sha256.Sum256([]byte("dig\x00scan\x00chat"))
+	now := time.Now()
+	ctx := envelopev2.Context{
+		SigningKID:   pub,
+		KeyKID:       []byte("feature-test-v1"),
+		KeyEpoch:     1,
+		BuildID:      "build-20261129",
+		ServerID:     "server-demo",
+		ComponentID:  "featuretest",
+		ArtifactID:   "script.js",
+		SessionID:    "sess_demo",
+		DeviceIDHash: []byte("device-demo"),
+		IssuedAt:     uint64(now.Unix()),
+		NotAfter:     uint64(now.Add(10 * time.Minute).Unix()),
+		Seq:          1,
+		PayloadKind:  "script",
+		EngineID:     "goja/es",
+		VMOpcodes:    1,
+		CapsDigest:   capsDigest[:],
 	}
-	jsonBytes, _ := json.Marshal(body)
-	fmt.Printf("[服务端] 下发 %d 字节（含签名）\n", len(jsonBytes))
+	blob, err := sealer.Seal(context.Background(), script, ctx)
+	if err != nil {
+		log.Fatalf("seal: %v", err)
+	}
+	fmt.Printf("[服务端] 脚本 %d 字节 → envelope %d 字节\n", len(script), len(blob))
 
-	// ── 4. 客户端侧：组装加载器 ──
+	// ── 3. 客户端侧：envelope/v2 验签 + 解密 ──
+	verifier := envelopev2.NewVerifier(envelopev2.TrustBundle{
+		VerifyKeys: map[string]ed25519.PublicKey{string(pub): pub},
+		SigningScopes: map[string]envelopev2.SigningScope{
+			string(pub): {
+				ComponentIDs: []string{"featuretest"},
+				ArtifactIDs:  []string{"script.js"},
+				EngineIDs:    []string{"goja/es"},
+				PayloadKinds: []string{"script"},
+			},
+		},
+		Resolver: &staticResolver{key: key},
+		Replay:   newMemReplay(),
+	})
+	vp, err := verifier.VerifyAndOpen(context.Background(), blob)
+	if err != nil {
+		log.Fatalf("[客户端] envelope/v2 校验失败: %v", err)
+	}
+
+	// ── 4. 客户端侧：执行已验证明文 ──
 	host := newFeatureHost()
 	engine := runtimejs.New()
 	engine.Timeout = 10 * time.Second
 
-	loader := runtime.New(runtime.Config{
-		Engine:   engine,
-		Fetcher:  &staticFetcher{payload: body, key: master},
-		Verifier: &ed25519Verifier{pub: pub},
-		Host:     host,
-		Strict:   true,
-	})
-
-	// ── 5. 客户端侧：启动 ──
-	fmt.Println("\n[客户端] 开始启动流程")
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
+	loader := runtime.New(runtime.Config{Engine: engine, Host: host})
 	start := time.Now()
-	if err := loader.Boot(ctx, runtime.FetchRequest{
-		DeviceID: "device-demo",
-		BuildID:  "build-20261129",
-		Nonce:    "nonce-demo",
-		Caps:     []string{"dig", "scan", "chat"},
-	}); err != nil {
+	if err := loader.Execute(context.Background(), vp); err != nil {
 		log.Fatalf("[客户端] 启动失败: %v", err)
 	}
 	elapsed := time.Since(start)
 
-	// ── 6. 输出结果 ──
 	fmt.Println()
 	fmt.Println("╔══════════════════════════════════════════════════════╗")
 	fmt.Println("║  执行日志                                            ║")
@@ -113,8 +124,7 @@ func main() {
 	fmt.Printf("  %-20s %d 次\n", "总计", host.total)
 
 	fmt.Println()
-	fmt.Printf("[统计] 全链路耗时 %v（含加密/签名/解密/执行）\n", elapsed)
-	fmt.Printf("[统计] 内存擦除: 密钥 %d 字节 + 明文 %d 字节已归零\n", len(master), len(script))
+	fmt.Printf("[统计] 全链路耗时 %v\n", elapsed)
 	fmt.Println("[结果] 全部环节通过")
 }
 
@@ -136,105 +146,131 @@ func newFeatureHost() *featureHost {
 }
 
 func (h *featureHost) Log(level, msg string) {
-	h.logs = append(h.logs, logLine{level, msg})
+	h.logs = append(h.logs, logLine{level: sanitize(level, 32), msg: sanitize(msg, runtime.MaxLogBytes)})
 }
 
 func (h *featureHost) Now() time.Time { return time.Now() }
 
-func (h *featureHost) Call(name string, args []any) (any, error) {
+func (h *featureHost) Call(name string, args []runtime.Value) (runtime.Value, error) {
 	h.total++
 	h.callCount[name]++
+	if len(args) > runtime.MaxHostArgs {
+		return runtime.Value{}, runtime.ErrHostArgLimit
+	}
 
 	switch name {
 	case "get_session":
-		return map[string]any{
-			"session_id":  "sess_demo123",
-			"server_name": "demo-server",
-			"player_name": "TestPlayer",
-		}, nil
-
+		return runtime.String("sess_demo123"), nil
+	case "get_server":
+		return runtime.String("demo-server"), nil
+	case "get_player":
+		return runtime.String("TestPlayer"), nil
 	case "list_capabilities":
-		return []any{
-			map[string]any{"name": "dig", "version": 1},
-			map[string]any{"name": "scan", "version": 2},
-			map[string]any{"name": "chat", "version": 1},
-		}, nil
-
+		return runtime.String("dig,scan,chat"), nil
 	case "simulate_dig":
 		h.drills++
-		return map[string]any{
-			"ok":       true,
-			"block":    "stone",
-			"duration": 0.03,
-			"pos":      fmt.Sprintf("%v", args),
-		}, nil
-
+		return runtime.String("stone @ 10,64,-20"), nil
 	case "scan_region":
-		// 模拟遍历 8*16*8 = 1024 个方块，找到 7 个矿物
-		start := time.Now()
-		time.Sleep(2 * time.Millisecond) // 模拟实际扫描开销
-		found := 7
-		return map[string]any{
-			"found": found,
-			"ms":    int(time.Since(start).Milliseconds()) + 4,
-			"samples": []string{
-				"iron_ore @ (2, 8, 3)",
-				"gold_ore @ (-5, 12, 1)",
-				"diamond @ (7, 5, -6)",
-				"coal @ (0, 3, 0)",
-			},
-		}, nil
-
+		return runtime.Int(7), nil
 	case "chat_cooldown":
-		return map[string]any{"sec": 0, "remain": 5}, nil
-
+		return runtime.Int(5), nil
 	case "send_chat":
 		text := ""
-		if len(args) > 0 {
-			text = fmt.Sprintf("%v", args[0])
+		if len(args) > 0 && args[0].Kind == runtime.KindString {
+			text = args[0].Str
 		}
-		return map[string]any{"ok": true, "msg": "已发送: " + text}, nil
-
+		return runtime.String("已发送: " + text), nil
 	case "report_state":
-		var stats any
-		if len(args) > 0 {
-			stats = args[0]
-		}
-		return map[string]any{"ok": true, "received": stats}, nil
+		return runtime.Bool(true), nil
+	default:
+		return runtime.Value{}, fmt.Errorf("%w: %q", runtime.ErrUnknownCapability, name)
 	}
-	return nil, fmt.Errorf("unknown host function %q", name)
+}
+
+func sanitize(s string, max int) string {
+	if len(s) > max {
+		s = s[:max]
+	}
+	out := make([]rune, 0, len(s))
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		out = append(out, r)
+	}
+	return string(out)
 }
 
 // ────────────────────────────────────────────────────────
-// 静态取用（演示用，真实实现走 HTTP）
+// envelope/v2 本地测试替身
 // ────────────────────────────────────────────────────────
 
-type staticFetcher struct {
-	payload runtime.SignedPayload
-	key     []byte
+type staticResolver struct {
+	key []byte
 }
 
-func (f *staticFetcher) Name() string { return "static/demo" }
-
-func (f *staticFetcher) Fetch(ctx context.Context, r runtime.FetchRequest) (runtime.SignedPayload, error) {
-	return f.payload, nil
+func (r *staticResolver) State(context.Context, []byte, uint64) (envelopev2.KeyState, error) {
+	return envelopev2.KeyActive, nil
 }
 
-func (f *staticFetcher) Key(ctx context.Context, p runtime.SignedPayload) ([]byte, error) {
-	out := make([]byte, len(f.key))
-	copy(out, f.key)
+func (r *staticResolver) Resolve(context.Context, []byte, uint64) ([]byte, error) {
+	out := make([]byte, len(r.key))
+	copy(out, r.key)
 	return out, nil
 }
 
-type ed25519Verifier struct{ pub ed25519.PublicKey }
+type memNonceStore struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}
 
-func (v *ed25519Verifier) Name() string { return "ed25519/demo" }
+func newMemNonceStore() *memNonceStore {
+	return &memNonceStore{seen: map[string]bool{}}
+}
 
-func (v *ed25519Verifier) Verify(payload, sig []byte) error {
-	if !ed25519.Verify(v.pub, payload, sig) {
-		return fmt.Errorf("签名无效")
+func (m *memNonceStore) Reserve(_ context.Context, id envelopev2.ReplayIdentity, nonce []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := string(id.KeyKID) + "/" + fmt.Sprint(id.KeyEpoch) + "/" + id.SessionID + "/" + string(nonce)
+	if m.seen[k] {
+		return envelopev2.ErrNonce
 	}
+	m.seen[k] = true
 	return nil
 }
 
-var _ sync.Locker = (*sync.Mutex)(nil)
+type memReplay struct {
+	mu        sync.Mutex
+	nonceSeen map[string]bool
+	maxSeq    map[string]uint64
+}
+
+func newMemReplay() *memReplay {
+	return &memReplay{nonceSeen: map[string]bool{}, maxSeq: map[string]uint64{}}
+}
+
+func (m *memReplay) Reserve(_ context.Context, id envelopev2.ReplayIdentity, nonce []byte, seq uint64) (envelopev2.ReplayReservation, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ik := string(id.KeyKID) + "/" + fmt.Sprint(id.KeyEpoch) + "/" + id.SessionID
+	nk := ik + "/" + string(nonce)
+	if m.nonceSeen[nk] {
+		return envelopev2.ReplayReservation{}, envelopev2.ErrReplay
+	}
+	if prev, ok := m.maxSeq[ik]; ok && seq <= prev {
+		return envelopev2.ReplayReservation{}, envelopev2.ErrSeq
+	}
+	m.nonceSeen[nk] = true
+	m.maxSeq[ik] = seq
+	return envelopev2.ReplayReservation{}, nil
+}
+
+func (m *memReplay) Commit(_ context.Context, r envelopev2.ReplayReservation) error {
+	// 内存实现里 Reserve 已经把 nonce/seq 记为已占用，提交无需额外动作。
+	return nil
+}
+
+func (m *memReplay) Rollback(_ context.Context, r envelopev2.ReplayReservation) error {
+	// 刻意不回滚（过度保留）：失败信封的 nonce/seq 仍保留，防重放方向保守取舍。
+	return nil
+}

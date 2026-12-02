@@ -38,8 +38,8 @@ func TestSigningScopeAllowsExactBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(out.Plaintext) != "scoped" {
-		t.Fatalf("plaintext = %q", out.Plaintext)
+	if string(out.Plaintext()) != "scoped" {
+		t.Fatalf("plaintext = %q", out.Plaintext())
 	}
 }
 
