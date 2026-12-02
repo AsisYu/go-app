@@ -1,0 +1,55 @@
+name: Envelope v2 gate
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  envelope-gate:
+    runs-on: ubuntu-latest
+    steps:
+      # Pin to immutable commit SHAs rather than moving tags so a retag cannot
+      # silently change what CI runs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version: '1.23'
+          cache: true
+
+      # The gate script is policy: a pull request must never be able to weaken
+      # it, so CI runs the copy from main once main carries it.  Until this PR
+      # (the one that introduces the script) merges, main has no copy; fall back
+      # to the PR's copy pinned by SHA256.  Remove the bootstrap branch after
+      # merge.
+      - name: Select gate script
+        shell: bash
+        run: |
+          if git rev-parse --verify --quiet origin/main:scripts/envelope_v2_gate.sh >/dev/null 2>&1; then
+            if ! git show origin/main:scripts/envelope_v2_gate.sh > scripts/envelope_v2_gate.sh; then
+              echo "::error::failed to read scripts/envelope_v2_gate.sh from origin/main" >&2
+              exit 1
+            fi
+            echo "gate: using scripts/envelope_v2_gate.sh from origin/main"
+          else
+            # BOOTSTRAP: origin/main does not carry the gate script yet (this PR
+            # adds it).  Trust the PR copy only if it matches the pinned SHA256.
+            # Remove this branch once the script has been merged to main.
+            expected='8e91a6439c87fb0bed84f789f9b62a3baf28c4c993160c2bb0a54940f8b0a219'
+            actual="$(sha256sum scripts/envelope_v2_gate.sh | cut -d' ' -f1)"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "::error::gate script SHA256 mismatch: expected ${expected}, got ${actual}" >&2
+              exit 1
+            fi
+            echo "gate: bootstrap — PR gate script matches pinned SHA256"
+          fi
+          chmod +x scripts/envelope_v2_gate.sh
+
+      - name: Run Envelope v2 test and coverage gate
+        run: scripts/envelope_v2_gate.sh
+        env:
+          GO: go
