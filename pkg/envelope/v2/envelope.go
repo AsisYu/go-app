@@ -134,6 +134,9 @@ type ReplayReservation struct {
 	seq      uint64
 	prevSeq  uint64
 	hadPrev  bool
+	// Token is the opaque handle set by the issuing ReplayStore.  The store
+	// interprets it on Commit/Rollback; the verifier only passes it back.
+	Token []byte
 }
 
 // ReplayStore reserves a (ReplayIdentity, nonce) pair exactly once and
@@ -146,6 +149,7 @@ type ReplayReservation struct {
 // by a new key_epoch or a new session_id (a new identity).
 type ReplayStore interface {
 	Reserve(ctx context.Context, id ReplayIdentity, nonce []byte, seq uint64) (ReplayReservation, error)
+	Commit(ctx context.Context, r ReplayReservation) error
 	Rollback(ctx context.Context, r ReplayReservation) error
 }
 
@@ -451,6 +455,13 @@ func (v *Verifier) VerifyAndOpen(ctx context.Context, blob []byte) (VerifiedPayl
 	if err := validatePayload(h.ctx); err != nil {
 		_ = v.tb.Replay.Rollback(ctx, res)
 		return zero, err
+	}
+
+	// PAYLOAD_VALIDATE succeeded: make the reservation permanent.  If commit
+	// fails, the reservation stays pending and its TTL will release it.
+	if err := v.tb.Replay.Commit(ctx, res); err != nil {
+		_ = v.tb.Replay.Rollback(ctx, res)
+		return zero, fmt.Errorf("%w: commit: %v", ErrReplay, err)
 	}
 
 	return VerifiedPayload{Plaintext: pt, Header: cloneContext(h.ctx)}, nil
