@@ -1,5 +1,9 @@
 // Package b3 是 B 维度的第 3 档：完整指令集虚拟机（预留骨架）。
 //
+// SECURITY: b3 is an obfuscation layer, not a security or trust boundary.
+// A stronger VM changes reverse-engineering cost, not authorization; only a
+// verified envelope may decide that protected code is executable.
+//
 // 这是 A+B 组合里成本最高的一档。完整实现需要：
 //
 //  1. 指令集设计（栈机 or 寄存器机）
@@ -38,19 +42,19 @@ type Opcode byte
 
 const (
 	// 控制流
-	OpNop     Opcode = 0x00
-	OpHalt    Opcode = 0x01
-	OpJmp     Opcode = 0x02
-	OpJmpIf   Opcode = 0x03
+	OpNop      Opcode = 0x00
+	OpHalt     Opcode = 0x01
+	OpJmp      Opcode = 0x02
+	OpJmpIf    Opcode = 0x03
 	OpJmpIfNot Opcode = 0x04
 
 	// 栈
-	OpPushI64 Opcode = 0x10
-	OpPushStr Opcode = 0x11
+	OpPushI64  Opcode = 0x10
+	OpPushStr  Opcode = 0x11
 	OpPushBlob Opcode = 0x12
-	OpPop     Opcode = 0x13
-	OpDup     Opcode = 0x14
-	OpSwap    Opcode = 0x15
+	OpPop      Opcode = 0x13
+	OpDup      Opcode = 0x14
+	OpSwap     Opcode = 0x15
 
 	// 算术与逻辑
 	OpAdd Opcode = 0x20
@@ -67,9 +71,9 @@ const (
 	OpGt  Opcode = 0x2B
 
 	// 宿主交互
-	OpCallHost Opcode = 0x40
+	OpCallHost  Opcode = 0x40
 	OpWriteHost Opcode = 0x41
-	OpNow      Opcode = 0x42
+	OpNow       Opcode = 0x42
 )
 
 // Instr 是一条指令。固定 8 字节：

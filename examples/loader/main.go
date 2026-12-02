@@ -19,6 +19,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -27,7 +28,6 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/AsisYu/go-app/pkg/lease"
@@ -44,25 +44,50 @@ func main() {
 	timeout := flag.Duration("timeout", 10*time.Second, "单次执行超时")
 	flag.Parse()
 
-	// 1. 取服务端公钥（这一步是唯一信任传递：公钥本身可公开）
-	pubB64, err := fetchPubKey(*server)
-	if err != nil {
-		log.Fatalf("[boot] 取公钥失败: %v", err)
+	if err := run(loaderOptions{
+		server:     *server,
+		device:     *device,
+		build:      *build,
+		engineName: *engineName,
+		timeout:    *timeout,
+	}); err != nil {
+		log.Fatal(err)
 	}
+}
+
+type loaderOptions struct {
+	server     string
+	device     string
+	build      string
+	engineName string
+	timeout    time.Duration
+}
+
+func run(opts loaderOptions) error {
+	// 1. 取服务端公钥（这一步是唯一信任传递：公钥本身可公开）
+	pubB64, err := fetchPubKey(opts.server)
+	if err != nil {
+		return fmt.Errorf("[boot] 取公钥失败: %w", err)
+	}
+	pubRaw, err := base64.RawURLEncoding.DecodeString(pubB64)
+	if err != nil || len(pubRaw) != ed25519.PublicKeySize {
+		return fmt.Errorf("[boot] 公钥格式无效")
+	}
+	pub := ed25519.PublicKey(pubRaw)
 	verifier, err := lease.NewVerifierB64(pubB64)
 	if err != nil {
-		log.Fatalf("[boot] 公钥无效: %v", err)
+		return fmt.Errorf("[boot] 公钥无效: %w", err)
 	}
 	fmt.Printf("[boot] 服务端公钥: %s...\n", pubB64[:16])
 
 	// 2. 选择引擎
 	var engine runtime.Engine
-	switch *engineName {
+	switch opts.engineName {
 	case "fake":
 		engine = runtimefake.New()
 	default:
 		e := runtimejs.New()
-		e.Timeout = *timeout
+		e.Timeout = opts.timeout
 		engine = e
 	}
 	fmt.Printf("[boot] 引擎: %s\n", engine.Name())
@@ -71,7 +96,7 @@ func main() {
 	host := &hostBridge{}
 	loader := runtime.New(runtime.Config{
 		Engine:   engine,
-		Fetcher:  &httpFetcher{base: *server, device: *device, build: *build},
+		Fetcher:  &httpFetcher{base: opts.server, device: opts.device, build: opts.build, pub: pub},
 		Verifier: &verifierAdapter{v: verifier},
 		Host:     host,
 		Strict:   true,
@@ -81,15 +106,15 @@ func main() {
 	defer cancel()
 
 	req := runtime.FetchRequest{
-		DeviceID: *device,
-		BuildID:  *build,
+		DeviceID: opts.device,
+		BuildID:  opts.build,
 		Nonce:    randomNonce(),
 		Caps:     []string{"general", "chat"},
 	}
 
 	fmt.Println("[boot] 开始启动流程")
 	if err := loader.Boot(ctx, req); err != nil {
-		log.Fatalf("[fail] %v", err)
+		return fmt.Errorf("[fail] %w", err)
 	}
 
 	fmt.Printf("[done] 执行完成，宿主调用 %d 次，日志 %d 条\n",
@@ -97,6 +122,7 @@ func main() {
 	for _, l := range host.logs {
 		fmt.Printf("       [%s] %s\n", l.level, l.msg)
 	}
+	return nil
 }
 
 // hostBridge 是脚本可见的宿主能力实现。
@@ -154,8 +180,6 @@ func (a *verifierAdapter) Verify(payload, signature []byte) error {
 	return a.v.VerifyRaw(payload, signature)
 }
 
-var _ = base64.RawURLEncoding
-var _ = os.Getenv
 // ────────────────────────────────────────────────────────────────
 // HTTP 实现
 // ────────────────────────────────────────────────────────────────
@@ -165,6 +189,7 @@ type httpFetcher struct {
 	base   string
 	device string
 	build  string
+	pub    ed25519.PublicKey
 }
 
 func (f *httpFetcher) Name() string { return "http/v1" }
@@ -184,15 +209,18 @@ func (f *httpFetcher) Fetch(ctx context.Context, req runtime.FetchRequest) (runt
 	return out, nil
 }
 
-// Key 请求解密密钥。
+// Key 请求由服务端签名的短期密钥租约。
 func (f *httpFetcher) Key(ctx context.Context, p runtime.SignedPayload) ([]byte, error) {
 	var resp struct {
-		Key   string `json:"key"`
+		Lease struct {
+			Payload   string `json:"payload"`
+			Signature string `json:"signature"`
+		} `json:"lease"`
 		Error string `json:"error"`
 	}
 	body := map[string]any{
-		"key_ref":  p.KeyRef,
-		"payload":  p.Payload,
+		"key_ref":   p.KeyRef,
+		"payload":   p.Payload,
 		"device_id": f.device,
 		"build_id":  f.build,
 	}
@@ -202,7 +230,39 @@ func (f *httpFetcher) Key(ctx context.Context, p runtime.SignedPayload) ([]byte,
 	if resp.Error != "" {
 		return nil, fmt.Errorf("key denied: %s", resp.Error)
 	}
-	key, err := base64.RawURLEncoding.DecodeString(resp.Key)
+	payload, err := base64.RawURLEncoding.DecodeString(resp.Lease.Payload)
+	if err != nil {
+		return nil, fmt.Errorf("key lease payload decode: %w", err)
+	}
+	signature, err := base64.RawURLEncoding.DecodeString(resp.Lease.Signature)
+	if err != nil {
+		return nil, fmt.Errorf("key lease signature decode: %w", err)
+	}
+	if !ed25519.Verify(f.pub, payload, signature) {
+		return nil, fmt.Errorf("key lease signature invalid")
+	}
+	var grant struct {
+		KeyKID   string `json:"key_kid"`
+		KeyEpoch uint64 `json:"key_epoch"`
+		KeyRef   string `json:"key_ref"`
+		DeviceID string `json:"device_id"`
+		BuildID  string `json:"build_id"`
+		Key      string `json:"key"`
+		NotAfter int64  `json:"not_after"`
+	}
+	if err := json.Unmarshal(payload, &grant); err != nil {
+		return nil, fmt.Errorf("key lease parse: %w", err)
+	}
+	if grant.KeyKID != p.KeyKID || grant.KeyEpoch != p.KeyEpoch {
+		return nil, fmt.Errorf("key lease identity mismatch")
+	}
+	if grant.KeyRef != p.KeyRef || grant.DeviceID != f.device || grant.BuildID != f.build {
+		return nil, fmt.Errorf("key lease binding mismatch")
+	}
+	if time.Now().Unix() > grant.NotAfter {
+		return nil, fmt.Errorf("key lease expired")
+	}
+	key, err := base64.RawURLEncoding.DecodeString(grant.Key)
 	if err != nil {
 		return nil, fmt.Errorf("key decode: %w", err)
 	}

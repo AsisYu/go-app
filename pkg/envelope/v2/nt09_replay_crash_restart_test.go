@@ -84,10 +84,19 @@ func nt09Seal() ([]byte, ed25519.PublicKey, [envelopev2.KeyLen]byte, error) {
 
 func nt09Verifier(pub ed25519.PublicKey, ek [envelopev2.KeyLen]byte, rep envelopev2.ReplayStore) *envelopev2.Verifier {
 	clock := func() time.Time { return time.Unix(1500, 0) }
+	c := nt09Context()
 	return envelopev2.NewVerifier(envelopev2.TrustBundle{
-		VerifyKeys: map[string]ed25519.PublicKey{string(nt09Context().SigningKID): pub},
-		Resolver:   nt09Resolver{ek: ek[:]},
-		Replay:     rep,
+		VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub},
+		SigningScopes: map[string]envelopev2.SigningScope{
+			string(c.SigningKID): {
+				ComponentIDs: []string{c.ComponentID},
+				ArtifactIDs:  []string{c.ArtifactID},
+				EngineIDs:    []string{c.EngineID},
+				PayloadKinds: []string{c.PayloadKind},
+			},
+		},
+		Resolver: nt09Resolver{ek: ek[:]},
+		Replay:   rep,
 	}).WithClock(clock)
 }
 

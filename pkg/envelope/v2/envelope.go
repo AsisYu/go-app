@@ -86,6 +86,7 @@ var (
 	ErrRand         = errors.New("envelope/v2: random source failed")
 	ErrNonce        = errors.New("envelope/v2: nonce already used")
 	ErrBadBinding   = errors.New("envelope/v2: empty or oversized binding field")
+	ErrScope        = errors.New("envelope/v2: signing kid scope denied")
 	ErrNoReplay     = errors.New("envelope/v2: nil replay store")
 	ErrNoNonceStore = errors.New("envelope/v2: nil nonce store")
 )
@@ -308,14 +309,62 @@ func (s *Sealer) Seal(ctx context.Context, plaintext []byte, c Context) ([]byte,
 
 // ---- verification ----
 
-// TrustBundle is the set of trust decisions the verifier may consult.  The
-// VerifyKeys map is keyed by signing_kid and holds the Ed25519 public keys
-// that are trusted for that kid; the KeyResolver owns encryption-key state.
-// Replay must be non-nil.
+// SigningScope is the complete set of bindings a signing kid may authorize.
+// Every dimension is mandatory and exact-match; there is no wildcard.  A scope
+// with an empty dimension, an empty value, or a value outside the envelope's
+// authenticated Context makes VerifyAndOpen reject the envelope.
+type SigningScope struct {
+	ComponentIDs []string
+	ArtifactIDs  []string
+	EngineIDs    []string
+	PayloadKinds []string
+}
+
+// Validate rejects incomplete or empty signing scopes.
+func (s SigningScope) Validate() error {
+	dimensions := []struct {
+		name   string
+		values []string
+	}{
+		{"component_id", s.ComponentIDs},
+		{"artifact_id", s.ArtifactIDs},
+		{"engine_id", s.EngineIDs},
+		{"payload_kind", s.PayloadKinds},
+	}
+	for _, d := range dimensions {
+		if len(d.values) == 0 {
+			return fmt.Errorf("%w: %s allowlist empty", ErrScope, d.name)
+		}
+		for _, value := range d.values {
+			if value == "" {
+				return fmt.Errorf("%w: %s allowlist contains empty value", ErrScope, d.name)
+			}
+		}
+	}
+	return nil
+}
+
+// Allows reports whether c matches every dimension in this scope.  An invalid
+// scope allows nothing.
+func (s SigningScope) Allows(c Context) bool {
+	if err := s.Validate(); err != nil {
+		return false
+	}
+	return containsString(s.ComponentIDs, c.ComponentID) &&
+		containsString(s.ArtifactIDs, c.ArtifactID) &&
+		containsString(s.EngineIDs, c.EngineID) &&
+		containsString(s.PayloadKinds, c.PayloadKind)
+}
+
+// TrustBundle is the set of trust decisions the verifier may consult.
+// VerifyKeys and SigningScopes are keyed by signing_kid.  A signing key without
+// an explicit, complete SigningScope is rejected; there is no unscoped fallback.
+// The KeyResolver owns encryption-key state.  Replay must be non-nil.
 type TrustBundle struct {
-	VerifyKeys map[string]ed25519.PublicKey
-	Resolver   KeyResolver
-	Replay     ReplayStore
+	VerifyKeys    map[string]ed25519.PublicKey
+	SigningScopes map[string]SigningScope
+	Resolver      KeyResolver
+	Replay        ReplayStore
 }
 
 // Verifier wraps a TrustBundle and the clock/rand seams.
@@ -394,6 +443,9 @@ func (v *Verifier) VerifyAndOpen(ctx context.Context, blob []byte) (VerifiedPayl
 		return zero, fmt.Errorf("%w: signing_kid mismatch", ErrAllowlist)
 	}
 	if err := validateHeader(h); err != nil {
+		return zero, err
+	}
+	if err := authorizeSigningScope(verifiedWith, h.ctx, v.tb.SigningScopes); err != nil {
 		return zero, err
 	}
 
@@ -772,6 +824,27 @@ func cloneContext(c Context) Context {
 	out.DeviceIDHash = append([]byte(nil), c.DeviceIDHash...)
 	out.CapsDigest = append([]byte(nil), c.CapsDigest...)
 	return out
+}
+
+func authorizeSigningScope(signingKID []byte, c Context, scopes map[string]SigningScope) error {
+	scope, ok := scopes[string(signingKID)]
+	if !ok {
+		return fmt.Errorf("%w: no scope for signing_kid %q", ErrScope, signingKID)
+	}
+	if !scope.Allows(c) {
+		return fmt.Errorf("%w: signing_kid %q may not sign component_id=%q artifact_id=%q engine_id=%q payload_kind=%q",
+			ErrScope, signingKID, c.ComponentID, c.ArtifactID, c.EngineID, c.PayloadKind)
+	}
+	return nil
+}
+
+func containsString(values []string, want string) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
 }
 
 func validateHeader(h header) error {

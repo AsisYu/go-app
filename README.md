@@ -38,9 +38,9 @@ pkg/keystore         密钥代生命周期（active/decrypt-only/revoked）
 pkg/payload          下发载荷 + 能力过滤
 pkg/protect/         EXE 保护接口层
 pkg/protect/a                载荷加密（AES-256-GCM + HKDF）
-pkg/protect/b/b1             跳转表扰动 + 噪声段
-pkg/protect/b/b2             控制流平坦化 + 不透明谓词
-pkg/protect/b/b3             完整 VM 骨架（未实现）
+pkg/protect/b/b1             混淆：跳转表扰动 + 噪声段（非安全边界）
+pkg/protect/b/b2             混淆：控制流平坦化 + 不透明谓词（非安全边界）
+pkg/protect/b/b3             混淆：完整 VM 骨架（未实现，非安全边界）
 pkg/protect/transport        HTTPS 密钥源
 pkg/runtime/         加载器核心（Engine/Fetcher/Verifier 接口）
 pkg/runtime/js               goja 引擎实现

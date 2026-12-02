@@ -98,7 +98,7 @@ pkg/runtime/
   runtime.go       加载器核心（Engine/Fetcher/Verifier 均为接口）
   js/engine.go     goja 实现（沙箱 + 超时中断 + 屏蔽危险全局）
   fake/engine.go   零依赖实现（测试用）
-cmd/server/        /program 与 /program/key 端点
+cmd/server/        /program 下发与签名密钥租约端点
 examples/loader/   完整可运行演示
 ```
 

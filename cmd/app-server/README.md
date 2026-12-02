@@ -33,7 +33,7 @@ head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '='
 | `GET /pubkey` | 返回验签公钥 |
 | `POST /api/v4/verify` | 卡密验证 + 签发租约 |
 | `POST /program` | 下发加密脚本 |
-| `POST /program/key` | 下发解密密钥（校验载荷是本机签发的） |
+| `POST /program/key` | 已禁用，固定返回 410；不再接受明文密钥投递 |
 | `POST /report` | 接收客户端上报 |
 | `GET /health` | 健康检查 |
 
@@ -58,22 +58,11 @@ head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '='
 [上报] map[data:map[chat:true ok:true ores:7] device:vpU6I8J7bqF-vbAvOXQUHw]
 ```
 
-## 防冒认请求
+## 密钥投递
 
-`/program/key` 会校验请求里的 `payload` 是否为本机签发过的密文：
-
-```go
-for _, p := range s.issued {
-    if p.KeyRef == req.KeyRef && string(p.Cipher) == string(want) {
-        found = true
-    }
-}
-if !found {
-    // 403 payload not issued by this server
-}
-```
-
-**用别人的载荷换不到密钥。**
+解密密钥只来自 `/api/v4/verify` 返回的、已经通过 Ed25519 验签的短期租约。
+`/program/key` 保留为显式失败端点，任何调用都返回 `410 Gone`，不会退回
+明文密钥投递。
 
 ## 生产环境必做
 

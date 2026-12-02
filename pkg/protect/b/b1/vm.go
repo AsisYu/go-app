@@ -1,5 +1,9 @@
 // Package b1 是 B 维度的第 1 档：直通执行 + 基础混淆。
 //
+// SECURITY: b1 is an obfuscation layer, not a security or trust boundary.
+// Do not use it as the authenticated execution path; envelope/v2 owns signing,
+// binding, replay rejection, and the decision to release plaintext.
+//
 // 目标：挡住随手逆向（strings / 简单反编译器），但生产成本极低。
 //
 // 与 b2/b3 的区别：

@@ -45,7 +45,7 @@ func FuzzVerifiedOpen(f *testing.F) {
 
 	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyActive}}
 	rep := newMemReplay()
-	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub}, Resolver: res, Replay: rep}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+	v := NewVerifier(trustBundleForTest(c, pub, res, rep)).WithClock(func() time.Time { return time.Unix(1500, 0) })
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > MaxBodyLen+framingPrefixLen+SigLen+1 {

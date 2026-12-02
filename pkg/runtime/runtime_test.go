@@ -5,9 +5,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"testing"
 	"time"
+
+	protoa "github.com/AsisYu/go-app/pkg/protect/a"
 )
 
 // ── 测试替身 ──
@@ -40,11 +43,17 @@ func (f *fakeFetcher) Key(ctx context.Context, p SignedPayload) ([]byte, error) 
 	return f.key, f.keyErr
 }
 
-type fakeVerifier struct{ fail bool }
+type fakeVerifier struct {
+	fail bool
+	pub  ed25519.PublicKey
+}
 
 func (v *fakeVerifier) Name() string { return "fake-verify" }
 func (v *fakeVerifier) Verify(payload, sig []byte) error {
 	if v.fail {
+		return ErrSignature
+	}
+	if len(v.pub) > 0 && !ed25519.Verify(v.pub, payload, sig) {
 		return ErrSignature
 	}
 	return nil
@@ -55,8 +64,8 @@ type fakeHost struct {
 }
 
 func (h *fakeHost) Call(name string, args []any) (any, error) { return nil, nil }
-func (h *fakeHost) Log(level, msg string)                   { h.logs = append(h.logs, msg) }
-func (h *fakeHost) Now() time.Time                          { return time.Unix(0, 0) }
+func (h *fakeHost) Log(level, msg string)                     { h.logs = append(h.logs, msg) }
+func (h *fakeHost) Now() time.Time                            { return time.Unix(0, 0) }
 
 // ── 测试 ──
 
@@ -67,8 +76,9 @@ func TestValidateRequiresAll(t *testing.T) {
 		want error
 	}{
 		{"no engine", Config{}, ErrNoEngine},
-		{"no fetcher", Config{Engine: &fakeEngine{}}, ErrNoFetcher},
-		{"no verifier", Config{Engine: &fakeEngine{}, Fetcher: &fakeFetcher{}}, ErrNoVerifier},
+		{"no host", Config{Engine: &fakeEngine{}}, ErrNoHost},
+		{"no fetcher", Config{Engine: &fakeEngine{}, Host: &fakeHost{}}, ErrNoFetcher},
+		{"no verifier", Config{Engine: &fakeEngine{}, Fetcher: &fakeFetcher{}, Host: &fakeHost{}}, ErrNoVerifier},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -77,6 +87,145 @@ func TestValidateRequiresAll(t *testing.T) {
 				t.Fatalf("want %v, got %v", c.want, err)
 			}
 		})
+	}
+}
+
+func validSignedPayload(t *testing.T, master []byte, priv ed25519.PrivateKey) SignedPayload {
+	t.Helper()
+	packed, err := protoa.New().PackWith(master, []byte("hostLog('info', 'ok');"), "test/program", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return SignedPayload{
+		Payload:   base64.RawURLEncoding.EncodeToString(packed.Cipher),
+		Signature: base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, packed.Cipher)),
+		KeyRef:    packed.KeyRef,
+		KeyKID:    "key-1",
+		KeyEpoch:  1,
+		NotAfter:  time.Now().Add(time.Minute).Unix(),
+	}
+}
+
+func TestBootSuccess(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	master := make([]byte, 32)
+	rand.Read(master)
+	sp := validSignedPayload(t, master, priv)
+	eng := &fakeEngine{}
+	host := &fakeHost{}
+	l := New(Config{
+		Engine:   eng,
+		Fetcher:  &fakeFetcher{payload: sp, key: master},
+		Verifier: &fakeVerifier{pub: pub},
+		Host:     host,
+	})
+	if err := l.Boot(context.Background(), FetchRequest{}); err != nil {
+		t.Fatal(err)
+	}
+	if !eng.ran || !bytes.Contains(eng.source, []byte("hostLog")) {
+		t.Fatal("decrypted source did not reach the engine")
+	}
+	if len(host.logs) == 0 {
+		t.Fatal("successful boot must log progress")
+	}
+}
+
+func TestBootFetchAndKeyFailures(t *testing.T) {
+	wantFetch := errors.New("fetch failed")
+	l := New(Config{
+		Engine:   &fakeEngine{},
+		Fetcher:  &fakeFetcher{err: wantFetch},
+		Verifier: &fakeVerifier{},
+		Host:     &fakeHost{},
+	})
+	if err := l.Boot(context.Background(), FetchRequest{}); !errors.Is(err, wantFetch) {
+		t.Fatalf("fetch failure: got %v", err)
+	}
+
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	master := make([]byte, 32)
+	rand.Read(master)
+	wantKey := errors.New("key denied")
+	l = New(Config{
+		Engine:   &fakeEngine{},
+		Fetcher:  &fakeFetcher{payload: validSignedPayload(t, master, priv), keyErr: wantKey},
+		Verifier: &fakeVerifier{pub: pub},
+		Host:     &fakeHost{},
+	})
+	if err := l.Boot(context.Background(), FetchRequest{}); !errors.Is(err, wantKey) {
+		t.Fatalf("key failure: got %v", err)
+	}
+}
+
+func TestBootDecryptFailures(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	master := make([]byte, 32)
+	rand.Read(master)
+	good := validSignedPayload(t, master, priv)
+
+	tests := []struct {
+		name   string
+		key    []byte
+		mutate func(*SignedPayload)
+	}{
+		{"wrong key", make([]byte, 32), nil},
+		{"short ciphertext", master, func(p *SignedPayload) {
+			raw := []byte{1}
+			p.Payload = base64.RawURLEncoding.EncodeToString(raw)
+			p.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, raw))
+		}},
+		{"wrong version", master, func(p *SignedPayload) {
+			raw, _ := base64.RawURLEncoding.DecodeString(p.Payload)
+			raw[0] = 9
+			p.Payload = base64.RawURLEncoding.EncodeToString(raw)
+			p.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, raw))
+		}},
+		{"keyref mismatch", master, func(p *SignedPayload) { p.KeyRef = "wrong/ref" }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sp := good
+			if tc.mutate != nil {
+				tc.mutate(&sp)
+			}
+			l := New(Config{
+				Engine:   &fakeEngine{},
+				Fetcher:  &fakeFetcher{payload: sp, key: tc.key},
+				Verifier: &fakeVerifier{pub: pub},
+				Host:     &fakeHost{},
+			})
+			if err := l.Boot(context.Background(), FetchRequest{}); !errors.Is(err, ErrDecrypt) {
+				t.Fatalf("got %v, want ErrDecrypt", err)
+			}
+		})
+	}
+}
+
+func TestBootEngineFailure(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	master := make([]byte, 32)
+	rand.Read(master)
+	sp := validSignedPayload(t, master, priv)
+	l := New(Config{
+		Engine:   &fakeEngine{err: errors.New("boom")},
+		Fetcher:  &fakeFetcher{payload: sp, key: master},
+		Verifier: &fakeVerifier{pub: pub},
+		Host:     &fakeHost{},
+	})
+	if err := l.Boot(context.Background(), FetchRequest{}); !errors.Is(err, ErrEngineFailure) {
+		t.Fatalf("got %v, want ErrEngineFailure", err)
 	}
 }
 
@@ -129,39 +278,6 @@ func TestBadSignatureLength(t *testing.T) {
 	})
 	if err := l.Boot(context.Background(), FetchRequest{}); !errors.Is(err, ErrSignature) {
 		t.Fatalf("want ErrSignature, got %v", err)
-	}
-}
-
-func TestEngineErrorWrapped(t *testing.T) {
-	eng := &fakeEngine{err: errors.New("script blew up")}
-	host := &fakeHost{}
-	l := New(Config{Engine: eng, Host: host})
-
-	err := l.Run(context.Background(), []byte("code"), host)
-	if !errors.Is(err, ErrEngineFailure) {
-		t.Fatalf("want ErrEngineFailure, got %v", err)
-	}
-	if !eng.ran {
-		t.Fatal("engine should have been invoked")
-	}
-}
-
-func TestRunPassesSourceToEngine(t *testing.T) {
-	eng := &fakeEngine{}
-	host := &fakeHost{}
-	l := New(Config{Engine: eng, Host: host})
-	src := []byte("my source code")
-	if err := l.Run(context.Background(), src, host); err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(eng.source, src) {
-		t.Fatalf("engine got %q", eng.source)
-	}
-}
-
-func TestRunRequiresEngine(t *testing.T) {
-	if err := New(Config{}).Run(context.Background(), nil, nil); !errors.Is(err, ErrNoEngine) {
-		t.Fatalf("want ErrNoEngine, got %v", err)
 	}
 }
 

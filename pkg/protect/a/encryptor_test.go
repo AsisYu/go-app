@@ -139,3 +139,29 @@ func TestMasterLengthGuard(t *testing.T) {
 		t.Fatal("short master must be rejected on decrypt")
 	}
 }
+
+func TestPackRequiresMasterInjection(t *testing.T) {
+	if _, err := New().Pack([]byte("x"), "r", nil); err == nil {
+		t.Fatal("Pack without an injected master must fail closed")
+	}
+}
+
+func TestUnpadRejectsMalformedPadding(t *testing.T) {
+	for _, input := range [][]byte{
+		nil,
+		{0},
+		{3, 3, 2},
+		{3, 3},
+	} {
+		if _, err := unpad(input); err != protect.ErrDecrypt {
+			t.Fatalf("unpad(%v): got %v, want ErrDecrypt", input, err)
+		}
+	}
+}
+
+func TestHeaderLayoutConstants(t *testing.T) {
+	version, refLenLen, salt, nonce, tag := headerLayout()
+	if version != 1 || refLenLen != 1 || salt != saltLen || nonce != nonceLen || tag != tagLen {
+		t.Fatalf("unexpected header layout: %d %d %d %d %d", version, refLenLen, salt, nonce, tag)
+	}
+}

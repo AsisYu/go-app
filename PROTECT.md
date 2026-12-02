@@ -102,7 +102,8 @@ AEAD = AES-256-GCM(AAD = 上面整个头部)
 | B2 | 控制流平坦化 + 不透明谓词 + 随机状态 ID | 2 周 | 静态阅读，需实际求值才能定走向 |
 | B3 | 自定义指令集 + 编译器 + 解释器 | 2-3 月 | 专业逆向团队 |
 
-**注意：B1/B2 是混淆，不是加密。** 混淆永远可能被绕过。
+**注意：B1/B2/B3 是混淆，不是安全边界。** 混淆永远可能被绕过，
+不得用来替代 envelope/v2 的验签、绑定与重放检查。
 真正的保护来自 A —— 没有密钥，密文就是随机字节。
 
 ## 二次开发接口
@@ -141,11 +142,9 @@ loader := protect.NewLoader(protect.LoaderConfig{
     Options:   protect.Options{EnableA: true, EnableB: true, VMLevel: 2},
 })
 
-plain, err := loader.Load(ctx, Payload())     // A
-if err != nil { os.Exit(1) }                   // 严格模式：失败即拒绝启动
-defer wipe(plain)
-
-if err := loader.Run(ctx, plain, env); err != nil { os.Exit(1) }   // B
+if err := loader.LoadAndRun(ctx, Payload(), env); err != nil {
+    os.Exit(1)
+}
 ```
 
 ## 生产环境必做

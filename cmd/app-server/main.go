@@ -11,7 +11,6 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -20,7 +19,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
@@ -35,20 +33,8 @@ type server struct {
 	scriptDir string
 	activeKey *protoa.Encryptor
 
-	// adminToken 保护返回密钥本体的管理端点（如 /program/key）。
-	adminToken string
-
-	// 已下发的载荷摘要，防冒认换密钥
-	issued map[string]issuedProgram
-
 	// 简单的卡密表（真实实现应存数据库）
 	cards map[string]cardInfo
-}
-
-type issuedProgram struct {
-	Cipher []byte
-	KeyRef string
-	Expiry int64
 }
 
 type cardInfo struct {
@@ -65,52 +51,79 @@ func main() {
 	cardKeys := flag.String("cards", "", "逗号分隔的卡密（留空则自动生成一个）")
 	flag.Parse()
 
-	// 主密钥：从环境读，或随机生成（生产必须固定）
-	masterB64 := os.Getenv("APP_MASTER")
-	var master []byte
+	if err := serve(*addr, *cert, *key, *scriptDir, *cardKeys); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func serve(addr, cert, key, scriptDir, cardKeys string) error {
+	master, err := loadMaster(os.Getenv("APP_MASTER"))
+	if err != nil {
+		return err
+	}
+	s, err := newAppServer(master, scriptDir, cardKeys)
+	if err != nil {
+		return err
+	}
+	pub := s.signer.PublicKey()
+
+	fmt.Printf("═══════════════════════════════════════════\n")
+	fmt.Printf("  APP 服务端\n")
+	fmt.Printf("═══════════════════════════════════════════\n")
+	fmt.Printf("  监听:      %s\n", addr)
+	fmt.Printf("  公钥:      %s\n", base64.RawURLEncoding.EncodeToString(pub))
+	fmt.Printf("  脚本目录:  %s\n", scriptDir)
+	fmt.Printf("  卡密数:    %d\n", len(s.cards))
+	fmt.Printf("═══════════════════════════════════════════\n\n")
+
+	srv := &http.Server{Addr: addr, Handler: s.routes()}
+	if cert != "" && key != "" {
+		log.Printf("HTTPS 启动")
+		return srv.ListenAndServeTLS(cert, key)
+	}
+	return srv.ListenAndServe()
+}
+
+func loadMaster(masterB64 string) ([]byte, error) {
 	if masterB64 == "" {
-		master = make([]byte, 32)
-		rand.Read(master)
+		master := make([]byte, 32)
+		if _, err := rand.Read(master); err != nil {
+			return nil, err
+		}
 		fmt.Printf("⚠️  未设置 APP_MASTER，随机生成主密钥（重启后旧密文无法解密）\n")
 		fmt.Printf("    主密钥: %s\n", base64.RawURLEncoding.EncodeToString(master))
 		fmt.Printf("    下次启动请设置: export APP_MASTER=%s\n\n",
 			base64.RawURLEncoding.EncodeToString(master))
-	} else {
-		var err error
-		master, err = base64.RawURLEncoding.DecodeString(masterB64)
-		if err != nil || len(master) != 32 {
-			log.Fatalf("APP_MASTER 必须是 32 字节 base64url")
-		}
+		return master, nil
 	}
-
-	// 管理 token：返回密钥本体的端点必须鉴权。未设置时生成随机 token 并打印。
-	adminToken := os.Getenv("ADMIN_TOKEN")
-	if adminToken == "" {
-		adminToken = randomAdminToken()
-		fmt.Printf("⚠️  未设置 ADMIN_TOKEN，已生成临时管理 token: %s\n\n", adminToken)
+	master, err := base64.RawURLEncoding.DecodeString(masterB64)
+	if err != nil || len(master) != 32 {
+		return nil, fmt.Errorf("APP_MASTER 必须是 32 字节 base64url")
 	}
+	return master, nil
+}
 
+func newAppServer(master []byte, scriptDir, cardKeys string) (*server, error) {
+	if len(master) != 32 {
+		return nil, fmt.Errorf("master must be 32 bytes")
+	}
 	seed := make([]byte, ed25519.SeedSize)
-	rand.Read(seed)
+	if _, err := rand.Read(seed); err != nil {
+		return nil, err
+	}
 	signer, err := lease.NewSigner(seed)
 	if err != nil {
-		log.Fatal(err)
+		return nil, err
 	}
-	pub := signer.PublicKey()
-
 	s := &server{
-		signer:     signer,
-		master:     master,
-		scriptDir:  *scriptDir,
-		activeKey:  protoa.New(),
-		adminToken: adminToken,
-		issued:     map[string]issuedProgram{},
-		cards:      map[string]cardInfo{},
+		signer:    signer,
+		master:    master,
+		scriptDir: scriptDir,
+		activeKey: protoa.New(),
+		cards:     map[string]cardInfo{},
 	}
-
-	// 卡密
-	if *cardKeys != "" {
-		for _, k := range splitComma(*cardKeys) {
+	if cardKeys != "" {
+		for _, k := range splitComma(cardKeys) {
 			s.cards[k] = cardInfo{
 				Expiry:  time.Now().Add(30 * 24 * time.Hour).Unix(),
 				Devices: map[string]bool{},
@@ -126,7 +139,10 @@ func main() {
 		}
 		fmt.Printf("生成的测试卡密: %s\n\n", k)
 	}
+	return s, nil
+}
 
+func (s *server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/pubkey", s.handlePubKey)
 	mux.HandleFunc("/api/v4/verify", s.handleVerify)
@@ -136,22 +152,7 @@ func main() {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "time": time.Now().Unix()})
 	})
-
-	fmt.Printf("═══════════════════════════════════════════\n")
-	fmt.Printf("  APP 服务端\n")
-	fmt.Printf("═══════════════════════════════════════════\n")
-	fmt.Printf("  监听:      %s\n", *addr)
-	fmt.Printf("  公钥:      %s\n", base64.RawURLEncoding.EncodeToString(pub))
-	fmt.Printf("  脚本目录:  %s\n", *scriptDir)
-	fmt.Printf("  卡密数:    %d\n", len(s.cards))
-	fmt.Printf("═══════════════════════════════════════════\n\n")
-
-	srv := &http.Server{Addr: *addr, Handler: mux}
-	if *cert != "" && *key != "" {
-		log.Printf("HTTPS 启动")
-		log.Fatal(srv.ListenAndServeTLS(*cert, *key))
-	}
-	log.Fatal(srv.ListenAndServe())
+	return mux
 }
 
 // ────────────────────────────────────────────────────────
@@ -274,13 +275,6 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 	sig := s.signer.SignRaw(packed.Cipher)
 
 	sid := randomID()
-	s.mu.Lock()
-	s.issued[sid] = issuedProgram{
-		Cipher: packed.Cipher,
-		KeyRef: packed.KeyRef,
-		Expiry: time.Now().Add(10 * time.Minute).Unix(),
-	}
-	s.mu.Unlock()
 
 	fmt.Printf("[下发] %s: %d 字节明文 → %d 字节密文\n", clean, len(src), len(packed.Cipher))
 
@@ -295,46 +289,18 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 }
 
 // ────────────────────────────────────────────────────────
-// /program/key — 下发解密密钥
+// /program/key — 已废弃，禁止明文密钥投递
 // ────────────────────────────────────────────────────────
 
 func (s *server) handleProgramKey(w http.ResponseWriter, r *http.Request) {
-	// 该端点会返回 AES 解密密钥本体，必须鉴权：未授权一律 401。
-	if !s.requireAdmin(w, r) {
-		return
-	}
 	if r.Method != http.MethodPost {
 		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
 		return
 	}
-	var req struct {
-		Payload string `json:"payload"`
-		KeyRef  string `json:"key_ref"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&req); err != nil {
-		writeJSON(w, 400, map[string]string{"error": "bad request"})
-		return
-	}
-	want, _ := base64.RawURLEncoding.DecodeString(req.Payload)
-
-	s.mu.RLock()
-	found := false
-	for _, p := range s.issued {
-		if p.KeyRef == req.KeyRef && string(p.Cipher) == string(want) {
-			found = true
-			break
-		}
-	}
-	s.mu.RUnlock()
-
-	if !found {
-		fmt.Printf("[拒绝] 载荷不是本服务器签发的\n")
-		writeJSON(w, 403, map[string]string{"error": "payload not issued by this server"})
-		return
-	}
-
-	writeJSON(w, 200, map[string]any{
-		"key": base64.RawURLEncoding.EncodeToString(s.master),
+	// 解密密钥只能来自调用方已验证签名的租约。保留该路径是为了让旧客户端
+	// 得到明确失败，而不是退回明文密钥交付。
+	writeJSON(w, http.StatusGone, map[string]string{
+		"error": "plaintext key delivery disabled; obtain the key from a verified signed lease",
 	})
 }
 
@@ -352,28 +318,6 @@ func (s *server) handleReport(w http.ResponseWriter, r *http.Request) {
 // ────────────────────────────────────────────────────────
 // 工具
 // ────────────────────────────────────────────────────────
-
-func (s *server) requireAdmin(w http.ResponseWriter, r *http.Request) bool {
-	if s.adminToken == "" {
-		writeJSON(w, 503, map[string]string{"error": "admin token not configured"})
-		return false
-	}
-	tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if tok == "" {
-		tok = r.Header.Get("X-Admin-Token")
-	}
-	if subtle.ConstantTimeCompare([]byte(tok), []byte(s.adminToken)) != 1 {
-		writeJSON(w, 401, map[string]string{"error": "unauthorized"})
-		return false
-	}
-	return true
-}
-
-func randomAdminToken() string {
-	b := make([]byte, 18)
-	rand.Read(b)
-	return base64.RawURLEncoding.EncodeToString(b)
-}
 
 func writeJSON(w http.ResponseWriter, code int, obj any) {
 	w.Header().Set("Content-Type", "application/json")

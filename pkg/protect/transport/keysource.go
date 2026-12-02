@@ -65,9 +65,9 @@ type keyReq struct {
 }
 
 type keyResp struct {
-	Key    string `json:"key"`     // base64url 编码的 32 字节主密钥
-	NotAfter int64 `json:"not_after"`
-	Error  string `json:"error"`
+	Key      string `json:"key"` // base64url 编码的 32 字节主密钥
+	NotAfter int64  `json:"not_after"`
+	Error    string `json:"error"`
 }
 
 // Fetch 实现 protect.KeySource。

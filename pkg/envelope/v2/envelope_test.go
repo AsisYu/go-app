@@ -187,10 +187,17 @@ func bundleFor(t *testing.T, pub ed25519.PublicKey, ek [KeyLen]byte, c Context) 
 		keys:  map[string][]byte{string(c.KeyKID): ek[:]},
 		state: map[string]KeyState{string(c.KeyKID): KeyActive},
 	}
+	return trustBundleForTest(c, pub, res, newMemReplay())
+}
+
+func trustBundleForTest(c Context, pub ed25519.PublicKey, res KeyResolver, replay ReplayStore) TrustBundle {
 	return TrustBundle{
 		VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub},
-		Resolver:   res,
-		Replay:     newMemReplay(),
+		SigningScopes: map[string]SigningScope{
+			string(c.SigningKID): exactScope(c),
+		},
+		Resolver: res,
+		Replay:   replay,
 	}
 }
 
@@ -556,7 +563,7 @@ func TestNonceUniquenessEnforcedByReplay(t *testing.T) {
 	// nonce and identity, then prove the replay store rejects it.
 	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyActive}}
 	rep := newMemReplay()
-	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub}, Resolver: res, Replay: rep}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+	v := NewVerifier(trustBundleForTest(c, pub, res, rep)).WithClock(func() time.Time { return time.Unix(1500, 0) })
 	if _, err := v.VerifyAndOpen(context.Background(), blob1); err != nil {
 		t.Fatalf("first open: %v", err)
 	}
@@ -608,7 +615,7 @@ func TestVerifyBeforeParseForgedUnsignedField(t *testing.T) {
 
 	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyActive}}
 	rep := newMemReplay()
-	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub}, Resolver: res, Replay: rep}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+	v := NewVerifier(trustBundleForTest(c, pub, res, rep)).WithClock(func() time.Time { return time.Unix(1500, 0) })
 
 	if _, err := v.VerifyAndOpen(context.Background(), b); !errors.Is(err, ErrSignature) {
 		t.Fatalf("forged unsigned field: got %v", err)
@@ -658,7 +665,7 @@ func TestAuthBeforeReplayReserve(t *testing.T) {
 
 	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyActive}}
 	rep := newMemReplay()
-	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub}, Resolver: res, Replay: rep}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+	v := NewVerifier(trustBundleForTest(c, pub, res, rep)).WithClock(func() time.Time { return time.Unix(1500, 0) })
 
 	if _, err := v.VerifyAndOpen(context.Background(), forged); !errors.Is(err, ErrSignature) {
 		t.Fatalf("forged high seq: got %v", err)
@@ -684,7 +691,7 @@ func TestRevokedKeyRejected(t *testing.T) {
 	}
 	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyRevoked}}
 	rep := newMemReplay()
-	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub}, Resolver: res, Replay: rep}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+	v := NewVerifier(trustBundleForTest(c, pub, res, rep)).WithClock(func() time.Time { return time.Unix(1500, 0) })
 	if _, err := v.VerifyAndOpen(context.Background(), blob); !errors.Is(err, ErrRevoked) {
 		t.Fatalf("revoked: got %v", err)
 	}
@@ -696,7 +703,9 @@ func TestRevokedKeyRejected(t *testing.T) {
 func TestUnknownSigningKidRejected(t *testing.T) {
 	blob, _, _, ek, c, _, _ := sealOne(t)
 	res := &memResolver{keys: map[string][]byte{string(c.KeyKID): ek[:]}, state: map[string]KeyState{string(c.KeyKID): KeyActive}}
-	v := NewVerifier(TrustBundle{VerifyKeys: map[string]ed25519.PublicKey{}, Resolver: res, Replay: newMemReplay()}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+	tb := trustBundleForTest(c, nil, res, newMemReplay())
+	tb.VerifyKeys = map[string]ed25519.PublicKey{}
+	v := NewVerifier(tb).WithClock(func() time.Time { return time.Unix(1500, 0) })
 	if _, err := v.VerifyAndOpen(context.Background(), blob); !errors.Is(err, ErrSignature) && !errors.Is(err, ErrAllowlist) {
 		t.Fatalf("unknown signing kid: got %v", err)
 	}
