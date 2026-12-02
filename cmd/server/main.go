@@ -32,7 +32,6 @@ import (
 )
 
 type server struct {
-	signer  *lease.Signer
 	keys    *keystore.EncryptionStore
 	signing *keystore.SigningStore
 
@@ -96,15 +95,6 @@ func main() {
 		log.Printf("ADMIN_TOKEN 未设置，已生成临时管理 token: %s", adminToken)
 	}
 
-	seed, err := lease.RandomSeed()
-	if err != nil {
-		log.Fatal(err)
-	}
-	signer, err := lease.NewSigner(seed)
-	if err != nil {
-		log.Fatal(err)
-	}
-
 	ks := keystore.NewEncryptionStore()
 	now := time.Now()
 	if _, err := ks.Generate(encryptionKID, 1, now, 0); err != nil {
@@ -122,6 +112,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	log.Printf("PINNED_TRUST_ROOT=%s", base64.RawURLEncoding.EncodeToString(rootPub))
 
 	active, err := ks.Active(encryptionKID, now)
 	if err != nil {
@@ -130,7 +121,6 @@ func main() {
 
 	s := &server{
 		activeKey:  active,
-		signer:     signer,
 		keys:       ks,
 		signing:    signingStore,
 		rootPriv:   rootPriv,
@@ -145,8 +135,12 @@ func main() {
 
 	log.Printf("listening on %s", *addr)
 
+	mux := newMux(s)
+	log.Fatal(http.ListenAndServe(*addr, mux))
+}
+
+func newMux(s *server) *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/pubkey", s.handlePubKey)
 	mux.HandleFunc("/issue", s.handleIssue)
 	mux.HandleFunc("/keys", s.handleKeys)
 	mux.HandleFunc("/signing/keys", s.handleSigningKeys)
@@ -157,7 +151,7 @@ func main() {
 	mux.HandleFunc("/bundle", s.handleBundle)
 	mux.HandleFunc("/program", s.handleProgram)
 	mux.HandleFunc("/program/key", s.handleProgramKey)
-	log.Fatal(http.ListenAndServe(*addr, mux))
+	return mux
 }
 
 func randomAdminToken() string {
@@ -166,20 +160,6 @@ func randomAdminToken() string {
 		return fmt.Sprintf("demo-%d", time.Now().UnixNano())
 	}
 	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-func (s *server) handlePubKey(w http.ResponseWriter, r *http.Request) {
-	// /pubkey 返回租约签发公钥 + 当前加密密钥代：客户端用它验签租约并做
-	// key_version 绑定。信任建立走 /trust/root + /signing/keys，与此端点无关。
-	active, err := s.keys.Active(encryptionKID, time.Now())
-	kv := 0
-	if err == nil {
-		kv = int(active.Epoch)
-	}
-	writeJSON(w, 200, map[string]any{
-		"public_key":  s.signer.PublicKeyB64(),
-		"key_version": kv,
-	})
 }
 
 func (s *server) handleKeys(w http.ResponseWriter, r *http.Request) {
@@ -311,7 +291,8 @@ func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "bad request"})
 		return
 	}
-	if req.Subject == "" || req.DeviceID == "" || req.ClientPub == "" {
+	if req.Subject == "" || req.DeviceID == "" || req.BindServer == "" ||
+		req.BuildID == "" || req.ClientPub == "" {
 		writeJSON(w, 400, map[string]string{"error": "missing fields"})
 		return
 	}
@@ -326,6 +307,11 @@ func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
 	active, err := s.keys.Active(encryptionKID, now)
 	if err != nil {
 		writeJSON(w, 503, map[string]string{"error": "no active key"})
+		return
+	}
+	signingEntry, err := s.signing.Active()
+	if err != nil {
+		writeJSON(w, 503, map[string]string{"error": "no active signing key"})
 		return
 	}
 
@@ -349,7 +335,7 @@ func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
 	// 关键：binding 必须由服务端权威决定，不能采信客户端传入值。
 	// 客户端说「我绑在 srv-a」只是请求，服务端查自己的业务状态后
 	// 才能写入租约。否则客户端自证清白，绑定校验形同虚设。
-	boundServer, err := s.resolveBoundServer(req.Subject, req.BindServer)
+	boundServer, err := s.checkBoundServer(req.Subject, req.BindServer)
 	if err != nil {
 		writeJSON(w, 409, map[string]string{"error": err.Error()})
 		return
@@ -386,9 +372,14 @@ func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
 		Salt:         salt,
 		Capabilities: req.Capabilities,
 	}
-	signed, err := s.signer.Issue(g, now)
+	signer, err := lease.NewSignerFromKey(signingEntry.KID, ed25519.PrivateKey(signingEntry.Key))
 	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": "sign failed"})
+		writeJSON(w, 500, map[string]string{"error": "signer init failed"})
+		return
+	}
+	signed, err := signer.Issue(g, now)
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
 
@@ -397,15 +388,17 @@ func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
 		caps[c] = true
 	}
 
-	s.mu.Lock()
-	s.sessions[sid] = &sessionState{
+	state := &sessionState{
 		SID:        sid,
 		SessionKey: keys.Enc,
 		Caps:       caps,
 		BuildID:    req.BuildID,
 		ExpiresAt:  now.Add(900 * time.Second),
 	}
-	s.mu.Unlock()
+	if err := s.commitIssue(req.Subject, boundServer, sid, state); err != nil {
+		writeJSON(w, 409, map[string]string{"error": err.Error()})
+		return
+	}
 
 	writeJSON(w, 200, issueResp{
 		Lease:     signed,
@@ -481,29 +474,48 @@ func (s *server) handleBundle(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// resolveBoundServer 按服务端权威状态决定绑定的服务器。
+// checkBoundServer 按服务端权威状态决定绑定的服务器，但不写入状态。
 //
 // 规则：
-//   - 凭据未绑定过：首次绑定，接受请求值并登记
+//   - 凭据未绑定过：首次绑定可接受请求值
 //   - 已绑定且与请求一致：放行
 //   - 已绑定但与请求不一致：拒绝（ErrBindMismatch）
 //
 // 这样客户端无法通过「谎报 bind_server」换取别的服务器权限。
-func (s *server) resolveBoundServer(subject, requested string) (string, error) {
+func (s *server) checkBoundServer(subject, requested string) (string, error) {
 	sh := lease.SubjectHash(subject)
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 
 	existing, ok := s.bindings[sh]
 	if !ok {
-		s.bindings[sh] = requested
 		return requested, nil
 	}
 	if existing != requested {
 		return "", fmt.Errorf("%w: subject already bound to %q", lease.ErrBindMismatch, existing)
 	}
 	return existing, nil
+}
+
+// commitIssue atomically installs the first binding and the authorized session.
+// It rechecks the binding under the write lock so concurrent requests cannot
+// bind one subject to two servers.
+func (s *server) commitIssue(subject, serverID, sid string, state *sessionState) error {
+	sh := lease.SubjectHash(subject)
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	existing, ok := s.bindings[sh]
+	if ok && existing != serverID {
+		return fmt.Errorf("%w: subject already bound to %q", lease.ErrBindMismatch, existing)
+	}
+	if !ok {
+		s.bindings[sh] = serverID
+	}
+	s.sessions[sid] = state
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

@@ -3,6 +3,7 @@ package session
 import (
 	"bytes"
 	"encoding/hex"
+	"errors"
 	"testing"
 
 	"golang.org/x/crypto/curve25519"
@@ -178,8 +179,30 @@ func TestTranscriptInfoBindingMatrix(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
-		if bytes.Equal(got.Enc, want.Enc) || bytes.Equal(got.Mac, want.Mac) {
+		if bytes.Equal(got.Enc, want.Enc) ||
+			bytes.Equal(got.Nonce, want.Nonce) ||
+			bytes.Equal(got.Mac, want.Mac) {
 			t.Fatalf("%s: transcript keys must differ across contexts", tc.name)
+		}
+	}
+}
+
+func TestTranscriptSaltValidation(t *testing.T) {
+	shared := bytes.Repeat([]byte{0x11}, KeyLen)
+	info := Info{BuildID: "b", ServerID: "s", ComponentID: "c", SessionID: "sid"}
+	cases := []struct {
+		name string
+		salt []byte
+	}{
+		{"nil", nil},
+		{"empty", []byte{}},
+		{"all zero", make([]byte, SaltLen)},
+		{"too short", bytes.Repeat([]byte{0x22}, SaltLen-1)},
+		{"too long", bytes.Repeat([]byte{0x22}, SaltLen+1)},
+	}
+	for _, tc := range cases {
+		if _, err := DeriveTranscriptKeys(shared, tc.salt, info); !errors.Is(err, ErrBadSalt) {
+			t.Fatalf("%s: got %v, want ErrBadSalt", tc.name, err)
 		}
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"time"
 
 	"golang.org/x/crypto/curve25519"
@@ -28,7 +29,7 @@ const (
 	Magic = "LSE1\x00"
 
 	// FormatVersion 是 canonical TLV 的唯一版本，字段顺序由此值固定。
-	FormatVersion = 1
+	FormatVersion = 2
 
 	// EphemeralPubLen 是租约内 X25519 公钥长度。
 	EphemeralPubLen = 32
@@ -51,11 +52,13 @@ var (
 	ErrKeyVersion       = errors.New("lease: unsupported key version")
 	ErrCanonical        = errors.New("lease: non-canonical payload")
 	ErrMissingField     = errors.New("lease: missing required field")
+	ErrSigningKID       = errors.New("lease: signing key id mismatch")
 )
 
 // Grant 是租约的有效载荷。字段顺序即 canonical TLV 编码顺序。
 type Grant struct {
 	ProtocolVersion int      // 业务协议版本，缺省 1
+	SigningKID      string   // 必填：T02 签名密钥标识，由 Signer 绑定
 	BuildID         string   // 必填：构建绑定
 	ClientVersion   string   // 可选：客户端版本，仅记录不参与绑定
 	Subject         string   // 必填：卡密哈希或用户 ID，永不明文存卡密
@@ -83,14 +86,37 @@ func b64uDecode(s string) ([]byte, error) { return base64.RawURLEncoding.DecodeS
 // Signer 只存在于服务端。私钥绝不下发。
 type Signer struct {
 	priv ed25519.PrivateKey
+	kid  string
 }
 
 // NewSigner 从 32 字节 seed 构造签发器。
 func NewSigner(seed []byte) (*Signer, error) {
+	return NewSignerWithKID(seed, "")
+}
+
+// NewSignerWithKID 从 seed 与 T02 signing kid 构造签发器。
+func NewSignerWithKID(seed []byte, kid string) (*Signer, error) {
 	if len(seed) != ed25519.SeedSize {
 		return nil, fmt.Errorf("lease: seed must be %d bytes", ed25519.SeedSize)
 	}
-	return &Signer{priv: ed25519.NewKeyFromSeed(seed)}, nil
+	if len(kid) > MaxFieldLen {
+		return nil, fmt.Errorf("%w: signing_kid too long", ErrCanonical)
+	}
+	return &Signer{priv: ed25519.NewKeyFromSeed(seed), kid: kid}, nil
+}
+
+// NewSignerFromKey 用 T02 signing store 中的 kid 与 Ed25519 私钥构造签发器。
+func NewSignerFromKey(kid string, priv ed25519.PrivateKey) (*Signer, error) {
+	if len(priv) != ed25519.PrivateKeySize {
+		return nil, fmt.Errorf("lease: private key must be %d bytes", ed25519.PrivateKeySize)
+	}
+	if kid == "" {
+		return nil, missingField("signing_kid")
+	}
+	if len(kid) > MaxFieldLen {
+		return nil, fmt.Errorf("%w: signing_kid too long", ErrCanonical)
+	}
+	return &Signer{priv: append(ed25519.PrivateKey(nil), priv...), kid: kid}, nil
 }
 
 // PublicKey 返回用于分发给客户端的公钥。
@@ -103,8 +129,17 @@ func (s *Signer) PublicKeyB64() string {
 	return b64u(s.PublicKey())
 }
 
+// SigningKID returns the key id embedded in every issued grant.
+func (s *Signer) SigningKID() string { return s.kid }
+
 // Issue 校验并签发租约。载荷用 canonical TLV 编码后签名，保证字节可复现。
 func (s *Signer) Issue(g Grant, now time.Time) (Signed, error) {
+	if g.SigningKID != "" && s.kid != "" && g.SigningKID != s.kid {
+		return Signed{}, fmt.Errorf("%w: signer=%q grant=%q", ErrSigningKID, s.kid, g.SigningKID)
+	}
+	if s.kid != "" {
+		g.SigningKID = s.kid
+	}
 	if g.ProtocolVersion == 0 {
 		g.ProtocolVersion = 1
 	}
@@ -118,13 +153,18 @@ func (s *Signer) Issue(g Grant, now time.Time) (Signed, error) {
 		return Signed{}, err
 	}
 	body := encodeGrant(g)
+	// 签发侧与解码侧共用同一严格 schema，防止 Issue 产出客户端必拒的载荷。
+	if _, err := decodeGrant(body); err != nil {
+		return Signed{}, fmt.Errorf("lease: encoded grant rejected by decoder: %w", err)
+	}
 	sig := ed25519.Sign(s.priv, body)
 	return Signed{Payload: b64u(body), Signature: b64u(sig)}, nil
 }
 
 // Verifier 只存在于客户端或任何需要校验的一方。
 type Verifier struct {
-	pub ed25519.PublicKey
+	pub  ed25519.PublicKey
+	keys map[string]ed25519.PublicKey
 }
 
 // NewVerifier 用服务端分发的公钥构造校验器。
@@ -133,6 +173,28 @@ func NewVerifier(pub ed25519.PublicKey) (*Verifier, error) {
 		return nil, fmt.Errorf("lease: public key must be %d bytes", ed25519.PublicKeySize)
 	}
 	return &Verifier{pub: pub}, nil
+}
+
+// NewVerifierWithKeys 用 pinned root 验证后得到的 kid -> 公钥集合构造校验器。
+// 验签时逐个尝试可信 kid；成功后还要求 Grant.SigningKID 与实际验过的 kid 一致。
+func NewVerifierWithKeys(keys map[string]ed25519.PublicKey) (*Verifier, error) {
+	if len(keys) == 0 {
+		return nil, fmt.Errorf("%w: no trusted signing keys", ErrMissingField)
+	}
+	copied := make(map[string]ed25519.PublicKey, len(keys))
+	for kid, pub := range keys {
+		if kid == "" {
+			return nil, missingField("signing_kid")
+		}
+		if len(kid) > MaxFieldLen {
+			return nil, fmt.Errorf("%w: signing_kid too long", ErrCanonical)
+		}
+		if len(pub) != ed25519.PublicKeySize {
+			return nil, fmt.Errorf("lease: public key must be %d bytes", ed25519.PublicKeySize)
+		}
+		copied[kid] = append(ed25519.PublicKey(nil), pub...)
+	}
+	return &Verifier{keys: copied}, nil
 }
 
 // NewVerifierB64 从 base64url 公钥构造。
@@ -148,6 +210,7 @@ func NewVerifierB64(s string) (*Verifier, error) {
 // 不存在「跳过校验」的旁路。
 type Expect struct {
 	BuildID      string
+	SubjectHash  string
 	ServerID     string
 	DeviceID     string
 	Session      string
@@ -170,8 +233,9 @@ func (v *Verifier) Verify(s Signed, exp Expect, now time.Time) (Grant, error) {
 		return g, fmt.Errorf("%w: signature decode", ErrSignatureInvalid)
 	}
 
-	// 先验签，后解析。任何解析器漏洞都无法在签名未通过时被触达。
-	if !ed25519.Verify(v.pub, payload, sig) {
+	// 先验签，后解析。多 kid 模式逐个尝试可信公钥，未验过的字节不进入解码器。
+	matchedKID, verified := v.verifyBytes(payload, sig)
+	if !verified {
 		return g, ErrSignatureInvalid
 	}
 	g, err = decodeGrant(payload)
@@ -180,6 +244,9 @@ func (v *Verifier) Verify(s Signed, exp Expect, now time.Time) (Grant, error) {
 	}
 	if err := validateGrant(&g); err != nil {
 		return g, err
+	}
+	if len(v.keys) > 0 && g.SigningKID != matchedKID {
+		return g, fmt.Errorf("%w: payload=%q verified=%q", ErrSigningKID, g.SigningKID, matchedKID)
 	}
 
 	if exp.Skew == 0 {
@@ -206,10 +273,22 @@ func (v *Verifier) VerifyRaw(payload, signature []byte) error {
 	if len(signature) != ed25519.SignatureSize {
 		return fmt.Errorf("%w: signature length %d", ErrSignatureInvalid, len(signature))
 	}
-	if !ed25519.Verify(v.pub, payload, signature) {
+	if _, ok := v.verifyBytes(payload, signature); !ok {
 		return ErrSignatureInvalid
 	}
 	return nil
+}
+
+func (v *Verifier) verifyBytes(payload, signature []byte) (string, bool) {
+	if len(v.keys) == 0 {
+		return "", ed25519.Verify(v.pub, payload, signature)
+	}
+	for kid, pub := range v.keys {
+		if ed25519.Verify(pub, payload, signature) {
+			return kid, true
+		}
+	}
+	return "", false
 }
 
 // SignRaw 对任意原始字节签名。仅在服务端使用。
@@ -255,6 +334,7 @@ func encodeGrant(g Grant) []byte {
 	b = putTLV(b, []byte(Magic))
 	b = putU32(b, FormatVersion)
 	b = putU32(b, uint32(g.ProtocolVersion))
+	b = putTLV(b, []byte(g.SigningKID))
 	b = putTLV(b, []byte(g.BuildID))
 	b = putTLV(b, []byte(g.ClientVersion))
 	b = putTLV(b, []byte(g.Subject))
@@ -343,6 +423,9 @@ func decodeGrant(body []byte) (Grant, error) {
 		return g, err
 	}
 	g.ProtocolVersion = int(pv)
+	if g.SigningKID, err = readString(); err != nil {
+		return g, err
+	}
 	if g.BuildID, err = readString(); err != nil {
 		return g, err
 	}
@@ -408,6 +491,12 @@ func decodeGrant(body []byte) (Grant, error) {
 
 // validateGrant 强制校验租约必填字段。任一缺失即拒绝，服务端与客户端共用。
 func validateGrant(g *Grant) error {
+	if g.ProtocolVersion <= 0 || uint64(g.ProtocolVersion) > math.MaxUint32 {
+		return fmt.Errorf("%w: protocol_version", ErrCanonical)
+	}
+	if g.SigningKID == "" {
+		return missingField("signing_kid")
+	}
 	if g.BuildID == "" {
 		return missingField("build_id")
 	}
@@ -426,14 +515,45 @@ func validateGrant(g *Grant) error {
 	if g.KeyVersion <= 0 {
 		return missingField("key_version")
 	}
+	if uint64(g.KeyVersion) > math.MaxUint32 {
+		return fmt.Errorf("%w: key_version", ErrCanonical)
+	}
 	if len(g.EphemeralPub) != EphemeralPubLen {
 		return missingField("ephemeral_pub")
 	}
 	if len(g.Salt) != SaltLen {
 		return missingField("salt")
 	}
+	if g.IssuedAt < 0 || g.NotAfter < 0 {
+		return fmt.Errorf("%w: negative timestamp", ErrCanonical)
+	}
 	if g.NotAfter <= g.IssuedAt {
 		return fmt.Errorf("%w: not_after must follow issued_at", ErrExpired)
+	}
+	fields := []struct {
+		name  string
+		value string
+	}{
+		{"signing_kid", g.SigningKID},
+		{"build_id", g.BuildID},
+		{"client_version", g.ClientVersion},
+		{"subject", g.Subject},
+		{"device_id", g.DeviceID},
+		{"server_id", g.ServerID},
+		{"session", g.Session},
+	}
+	for _, f := range fields {
+		if len(f.value) > MaxFieldLen {
+			return fmt.Errorf("%w: %s exceeds %d bytes", ErrCanonical, f.name, MaxFieldLen)
+		}
+	}
+	if len(g.Capabilities) > MaxCaps {
+		return fmt.Errorf("%w: capabilities exceeds %d entries", ErrCanonical, MaxCaps)
+	}
+	for _, cap := range g.Capabilities {
+		if len(cap) > MaxFieldLen {
+			return fmt.Errorf("%w: capability exceeds %d bytes", ErrCanonical, MaxFieldLen)
+		}
 	}
 	return nil
 }
@@ -443,6 +563,9 @@ func validateGrant(g *Grant) error {
 func checkExpect(g Grant, exp Expect) error {
 	if exp.BuildID == "" {
 		return missingField("build_id")
+	}
+	if exp.SubjectHash == "" {
+		return missingField("subject_hash")
 	}
 	if exp.ServerID == "" {
 		return missingField("server_id")
@@ -461,6 +584,9 @@ func checkExpect(g Grant, exp Expect) error {
 	}
 	if g.BuildID != exp.BuildID {
 		return fmt.Errorf("%w: build", ErrBindMismatch)
+	}
+	if g.Subject != exp.SubjectHash {
+		return fmt.Errorf("%w: subject", ErrBindMismatch)
 	}
 	if g.ServerID != exp.ServerID {
 		return fmt.Errorf("%w: server", ErrBindMismatch)

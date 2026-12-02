@@ -179,7 +179,7 @@ func issueCmd(args []string) {
 	} else {
 		fmt.Fprintln(os.Stderr, "[!] 未指定 -seed，使用随机临时种子（不可复现，重启即失效）")
 	}
-	signer, err := lease.NewSigner(seed)
+	signer, err := lease.NewSignerWithKID(seed, "nktool-signing")
 	must(err)
 
 	// 临时 X25519 公钥与随机盐，构造完整、可验签的租约。
@@ -206,11 +206,14 @@ func issueCmd(args []string) {
 	signed, err := signer.Issue(g, time.Now())
 	must(err)
 
-	v, err := lease.NewVerifier(signer.PublicKey())
+	v, err := lease.NewVerifierWithKeys(map[string]ed25519.PublicKey{
+		signer.SigningKID(): signer.PublicKey(),
+	})
 	must(err)
 	// Verify 校验签名 + TTL + 设备/服务器/构建/会话/密钥代/临时公钥绑定
 	_, err = v.Verify(signed, lease.Expect{
 		ServerID:     *server,
+		SubjectHash:  lease.SubjectHash(*card),
 		DeviceID:     *device,
 		BuildID:      "bld-20261129",
 		Session:      sid,

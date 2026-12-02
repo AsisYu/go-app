@@ -16,7 +16,8 @@
 # 1. 传输加密框架
 go test ./... -race
 go run ./cmd/server -addr :8443
-go run ./cmd/client -server http://127.0.0.1:8443
+# 复制服务端启动日志中的 PINNED_TRUST_ROOT
+APP_TRUST_ROOT=<pinned-root> go run ./cmd/client -server http://127.0.0.1:8443
 
 # 2. EXE 保护框架
 go run ./cmd/packer -in examples/hello/payload.txt \
@@ -25,7 +26,7 @@ NVPROTECT_MASTER=<打印的密钥> go run ./examples/hello
 
 # 3. 加载器架构
 go run ./cmd/server -addr :8443
-go run ./examples/loader -server http://127.0.0.1:8443 -device dev-01
+APP_TRUST_ROOT=<pinned-root> go run ./examples/loader -server http://127.0.0.1:8443 -device dev-01
 ```
 
 ## 包结构

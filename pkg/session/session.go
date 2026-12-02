@@ -24,6 +24,7 @@ const (
 	KeyLen     = 32
 	NonceLen   = 12
 	MacLen     = 32
+	SaltLen    = 16
 
 	// infoMagic 是 canonical info 编码的固定前缀，锁定字段顺序与版本。
 	infoMagic = "goapp.session.info.v1"
@@ -33,6 +34,7 @@ var (
 	ErrBadKey     = errors.New("session: invalid key length")
 	ErrAllZeroKey = errors.New("session: degenerate shared secret")
 	ErrBadInfo    = errors.New("session: missing transcript identity field")
+	ErrBadSalt    = errors.New("session: invalid transcript salt")
 )
 
 // Info 是把会话密钥派生绑定到具体上下文的身份字段。
@@ -113,6 +115,9 @@ func DeriveTranscriptKeys(shared, salt []byte, info Info) (TranscriptKeys, error
 	}
 	if allZero(shared) {
 		return zero, ErrAllZeroKey
+	}
+	if len(salt) != SaltLen || allZero(salt) {
+		return zero, ErrBadSalt
 	}
 	canon := info.Canonical()
 

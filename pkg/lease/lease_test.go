@@ -4,21 +4,38 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"errors"
+	"math"
 	"testing"
 	"time"
 )
 
 func newSigner(t *testing.T) *Signer {
 	t.Helper()
+	return newSignerWithKID(t, "test-signing")
+}
+
+func newSignerWithKID(t *testing.T, kid string) *Signer {
+	t.Helper()
 	seed, err := RandomSeed()
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := NewSigner(seed)
+	s, err := NewSignerWithKID(seed, kid)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return s
+}
+
+func newVerifier(t *testing.T, s *Signer) *Verifier {
+	t.Helper()
+	v, err := NewVerifierWithKeys(map[string]ed25519.PublicKey{
+		s.SigningKID(): s.PublicKey(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
 }
 
 func testGrant() Grant {
@@ -40,6 +57,7 @@ func testGrant() Grant {
 func testExpect() Expect {
 	return Expect{
 		BuildID:      "build-x",
+		SubjectHash:  SubjectHash("card-123"),
 		ServerID:     "srv-a",
 		DeviceID:     "dev-1",
 		Session:      "sess-1",
@@ -50,10 +68,7 @@ func testExpect() Expect {
 
 func TestIssueVerifyRoundTrip(t *testing.T) {
 	s := newSigner(t)
-	v, err := NewVerifier(s.PublicKey())
-	if err != nil {
-		t.Fatal(err)
-	}
+	v := newVerifier(t, s)
 	now := time.Unix(1_800_000_000, 0)
 
 	signed, err := s.Issue(testGrant(), now)
@@ -94,6 +109,7 @@ func TestIssueDeterministic(t *testing.T) {
 // TLV 原语手工拼出期望字节，任何字段重排或宽度错误都会被捕获。
 func TestCanonicalEncodingFieldOrder(t *testing.T) {
 	g := testGrant()
+	g.SigningKID = "test-signing"
 	g.IssuedAt = 1_800_000_000
 	g.NotAfter = 1_800_000_900
 
@@ -103,6 +119,7 @@ func TestCanonicalEncodingFieldOrder(t *testing.T) {
 	want = putTLV(want, []byte(Magic))
 	want = putU32(want, FormatVersion)
 	want = putU32(want, uint32(g.ProtocolVersion))
+	want = putTLV(want, []byte(g.SigningKID))
 	want = putTLV(want, []byte(g.BuildID))
 	want = putTLV(want, []byte(g.ClientVersion))
 	want = putTLV(want, []byte(g.Subject))
@@ -163,7 +180,7 @@ func TestDecodeRejectsBadMagicVersion(t *testing.T) {
 
 func TestEmptyExpectRejected(t *testing.T) {
 	s := newSigner(t)
-	v, _ := NewVerifier(s.PublicKey())
+	v := newVerifier(t, s)
 	now := time.Unix(1_800_000_000, 0)
 	signed, err := s.Issue(testGrant(), now)
 	if err != nil {
@@ -176,7 +193,7 @@ func TestEmptyExpectRejected(t *testing.T) {
 
 func TestExpectMissingFieldRejected(t *testing.T) {
 	s := newSigner(t)
-	v, _ := NewVerifier(s.PublicKey())
+	v := newVerifier(t, s)
 	now := time.Unix(1_800_000_000, 0)
 	signed, err := s.Issue(testGrant(), now)
 	if err != nil {
@@ -185,6 +202,7 @@ func TestExpectMissingFieldRejected(t *testing.T) {
 	base := testExpect()
 	mutations := []Expect{
 		func() Expect { e := base; e.BuildID = ""; return e }(),
+		func() Expect { e := base; e.SubjectHash = ""; return e }(),
 		func() Expect { e := base; e.ServerID = ""; return e }(),
 		func() Expect { e := base; e.DeviceID = ""; return e }(),
 		func() Expect { e := base; e.Session = ""; return e }(),
@@ -195,6 +213,28 @@ func TestExpectMissingFieldRejected(t *testing.T) {
 		if _, err := v.Verify(signed, exp, now); err == nil {
 			t.Fatalf("expect mutation %d must be rejected", i)
 		}
+	}
+}
+
+func TestSubjectBindingMissingAndMismatch(t *testing.T) {
+	s := newSigner(t)
+	v := newVerifier(t, s)
+	now := time.Unix(1_800_000_000, 0)
+	signed, err := s.Issue(testGrant(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	missing := testExpect()
+	missing.SubjectHash = ""
+	if _, err := v.Verify(signed, missing, now); !errors.Is(err, ErrMissingField) {
+		t.Fatalf("missing subject hash: got %v, want ErrMissingField", err)
+	}
+
+	mismatch := testExpect()
+	mismatch.SubjectHash = SubjectHash("another-card")
+	if _, err := v.Verify(signed, mismatch, now); !errors.Is(err, ErrBindMismatch) {
+		t.Fatalf("mismatched subject hash: got %v, want ErrBindMismatch", err)
 	}
 }
 
@@ -222,15 +262,40 @@ func TestIssueRejectsMissingGrantField(t *testing.T) {
 	}
 }
 
+func TestIssueMatchesDecoderSchemaLimits(t *testing.T) {
+	s := newSigner(t)
+	now := time.Unix(1_800_000_000, 0)
+	cases := []struct {
+		name string
+		mut  func(*Grant)
+	}{
+		{"protocol overflow", func(g *Grant) { g.ProtocolVersion = math.MaxUint32 + 1 }},
+		{"key version overflow", func(g *Grant) { g.KeyVersion = math.MaxUint32 + 1 }},
+		{"build too long", func(g *Grant) { g.BuildID = string(bytes.Repeat([]byte{'b'}, MaxFieldLen+1)) }},
+		{"cap too long", func(g *Grant) { g.Capabilities = []string{string(bytes.Repeat([]byte{'c'}, MaxFieldLen+1))} }},
+		{"too many caps", func(g *Grant) { g.Capabilities = make([]string, MaxCaps+1) }},
+		{"negative issued", func(g *Grant) { g.IssuedAt = -1 }},
+	}
+	for _, tc := range cases {
+		g := testGrant()
+		tc.mut(&g)
+		if _, err := s.Issue(g, now); err == nil {
+			t.Fatalf("%s: Signer.Issue must reject payload its decoder rejects", tc.name)
+		}
+	}
+}
+
 func TestVerifyRejectsMissingGrantField(t *testing.T) {
 	s := newSigner(t)
-	v, _ := NewVerifier(s.PublicKey())
+	v := newVerifier(t, s)
 	now := time.Unix(1_800_000_000, 0)
 	base := testGrant()
+	base.SigningKID = "test-signing"
 	base.IssuedAt = now.Unix()
 	base.NotAfter = now.Add(900 * time.Second).Unix()
 
 	mutations := []func(*Grant){
+		func(g *Grant) { g.SigningKID = "" },
 		func(g *Grant) { g.BuildID = "" },
 		func(g *Grant) { g.ServerID = "" },
 		func(g *Grant) { g.DeviceID = "" },
@@ -272,7 +337,7 @@ func TestPlaintextCardNeverLeaks(t *testing.T) {
 
 func TestSignatureFirst(t *testing.T) {
 	s := newSigner(t)
-	v, _ := NewVerifier(s.PublicKey())
+	v := newVerifier(t, s)
 	now := time.Unix(1_800_000_000, 0)
 
 	signed, _ := s.Issue(testGrant(), now)
@@ -293,7 +358,7 @@ func TestSignatureFirst(t *testing.T) {
 
 func TestExpiry(t *testing.T) {
 	s := newSigner(t)
-	v, _ := NewVerifier(s.PublicKey())
+	v := newVerifier(t, s)
 	issued := time.Unix(1_800_000_000, 0)
 	g := testGrant()
 	g.NotAfter = issued.Unix() + 900
@@ -316,7 +381,7 @@ func TestExpiry(t *testing.T) {
 
 func TestNotYetValid(t *testing.T) {
 	s := newSigner(t)
-	v, _ := NewVerifier(s.PublicKey())
+	v := newVerifier(t, s)
 	issued := time.Unix(1_800_000_000, 0)
 	g := testGrant()
 	signed, _ := s.Issue(g, issued)
@@ -327,13 +392,14 @@ func TestNotYetValid(t *testing.T) {
 
 func TestBindingMismatch(t *testing.T) {
 	s := newSigner(t)
-	v, _ := NewVerifier(s.PublicKey())
+	v := newVerifier(t, s)
 	now := time.Unix(1_800_000_000, 0)
 	signed, _ := s.Issue(testGrant(), now)
 
 	base := testExpect()
 	cases := []Expect{
 		func() Expect { e := base; e.BuildID = "other"; return e }(),
+		func() Expect { e := base; e.SubjectHash = SubjectHash("other"); return e }(),
 		func() Expect { e := base; e.ServerID = "other"; return e }(),
 		func() Expect { e := base; e.DeviceID = "other"; return e }(),
 		func() Expect { e := base; e.Session = "other"; return e }(),
@@ -348,7 +414,7 @@ func TestBindingMismatch(t *testing.T) {
 
 func TestKeyVersionMismatch(t *testing.T) {
 	s := newSigner(t)
-	v, _ := NewVerifier(s.PublicKey())
+	v := newVerifier(t, s)
 	now := time.Unix(1_800_000_000, 0)
 	signed, _ := s.Issue(testGrant(), now)
 	exp := testExpect()
@@ -364,15 +430,132 @@ func TestWrongPublicKey(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	signed, _ := a.Issue(testGrant(), now)
 
-	v, _ := NewVerifier(b.PublicKey())
+	v := newVerifier(t, b)
 	if _, err := v.Verify(signed, testExpect(), now); err != ErrSignatureInvalid {
 		t.Fatalf("cross-key must fail, got %v", err)
+	}
+}
+
+func TestVerifierRejectsUnknownOrRevokedSigningKID(t *testing.T) {
+	oldSigner := newSignerWithKID(t, "signing-old")
+	now := time.Unix(1_800_000_000, 0)
+	signed, err := oldSigner.Issue(testGrant(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	newSigner := newSignerWithKID(t, "signing-new")
+	v := newVerifier(t, newSigner)
+	if _, err := v.Verify(signed, testExpect(), now); !errors.Is(err, ErrSignatureInvalid) {
+		t.Fatalf("revoked kid must not verify: got %v", err)
 	}
 }
 
 func TestPublicKeySizeGuard(t *testing.T) {
 	if _, err := NewVerifier(ed25519.PublicKey(make([]byte, 16))); err == nil {
 		t.Fatal("short public key must be rejected")
+	}
+}
+
+func TestSignerAndVerifierConstructors(t *testing.T) {
+	seed, err := RandomSeed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacySigner, err := NewSigner(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacySigner.SigningKID() != "" {
+		t.Fatal("legacy signer must not invent a kid")
+	}
+	if got, err := NewVerifierB64(legacySigner.PublicKeyB64()); err != nil || !got.pub.Equal(legacySigner.PublicKey()) {
+		t.Fatalf("base64 verifier constructor: %v", err)
+	}
+	if _, err := NewVerifierB64("not-base64!"); err == nil {
+		t.Fatal("invalid base64 public key must be rejected")
+	}
+	if _, err := NewSignerWithKID(seed, string(bytes.Repeat([]byte{'k'}, MaxFieldLen+1))); !errors.Is(err, ErrCanonical) {
+		t.Fatalf("oversized kid: got %v", err)
+	}
+	if _, err := NewSignerFromKey("", ed25519.PrivateKey(legacySigner.PublicKey())); err == nil {
+		t.Fatal("short private key must be rejected")
+	}
+	if _, err := NewSignerFromKey("", privateKeyBytes(t)); !errors.Is(err, ErrMissingField) {
+		t.Fatalf("empty kid: got %v", err)
+	}
+	if _, err := NewSignerFromKey(string(bytes.Repeat([]byte{'k'}, MaxFieldLen+1)), privateKeyBytes(t)); !errors.Is(err, ErrCanonical) {
+		t.Fatalf("oversized kid: got %v", err)
+	}
+	fromKey, err := NewSignerFromKey("from-key", ed25519.NewKeyFromSeed(seed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fromKey.SigningKID() != "from-key" || !fromKey.PublicKey().Equal(legacySigner.PublicKey()) {
+		t.Fatal("NewSignerFromKey did not preserve key identity")
+	}
+
+	if _, err := NewVerifierWithKeys(nil); !errors.Is(err, ErrMissingField) {
+		t.Fatalf("empty trusted keys: got %v", err)
+	}
+	if _, err := NewVerifierWithKeys(map[string]ed25519.PublicKey{"": legacySigner.PublicKey()}); !errors.Is(err, ErrMissingField) {
+		t.Fatalf("empty trusted kid: got %v", err)
+	}
+	if _, err := NewVerifierWithKeys(map[string]ed25519.PublicKey{string(bytes.Repeat([]byte{'k'}, MaxFieldLen+1)): legacySigner.PublicKey()}); !errors.Is(err, ErrCanonical) {
+		t.Fatalf("oversized trusted kid: got %v", err)
+	}
+	if _, err := NewVerifierWithKeys(map[string]ed25519.PublicKey{"kid": make([]byte, 16)}); err == nil {
+		t.Fatal("short trusted public key must be rejected")
+	}
+}
+
+func privateKeyBytes(t *testing.T) ed25519.PrivateKey {
+	t.Helper()
+	seed, err := RandomSeed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ed25519.NewKeyFromSeed(seed)
+}
+
+func TestVerifierBindsPayloadKIDToVerifiedKey(t *testing.T) {
+	s := newSigner(t)
+	now := time.Unix(1_800_000_000, 0)
+	g := testGrant()
+	g.SigningKID = "claimed-other-kid"
+	g.IssuedAt = now.Unix()
+	g.NotAfter = now.Add(900 * time.Second).Unix()
+	body := encodeGrant(g)
+	signed := Signed{Payload: b64u(body), Signature: b64u(s.SignRaw(body))}
+
+	v := newVerifier(t, s)
+	if _, err := v.Verify(signed, testExpect(), now); !errors.Is(err, ErrSigningKID) {
+		t.Fatalf("payload/verified kid mismatch: got %v", err)
+	}
+}
+
+func TestSignerRejectsConflictingKID(t *testing.T) {
+	s := newSigner(t)
+	g := testGrant()
+	g.SigningKID = "other-signing"
+	if _, err := s.Issue(g, time.Unix(1_800_000_000, 0)); !errors.Is(err, ErrSigningKID) {
+		t.Fatalf("conflicting signer kid: got %v", err)
+	}
+}
+
+func TestVerifyRaw(t *testing.T) {
+	s := newSigner(t)
+	v := newVerifier(t, s)
+	payload := []byte("raw payload")
+	sig := s.SignRaw(payload)
+	if err := v.VerifyRaw(payload, sig); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.VerifyRaw(payload, sig[:len(sig)-1]); !errors.Is(err, ErrSignatureInvalid) {
+		t.Fatalf("short signature: got %v", err)
+	}
+	if err := v.VerifyRaw([]byte("tampered"), sig); !errors.Is(err, ErrSignatureInvalid) {
+		t.Fatalf("bad signature: got %v", err)
 	}
 }
 

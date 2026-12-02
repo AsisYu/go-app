@@ -1,7 +1,7 @@
 // Command loader 演示「exe 只是加载器」架构。
 //
 // 磁盘上的这个 exe 里没有任何业务逻辑，只有：
-//   - 服务端 Ed25519 公钥（可公开）
+//   - 带外预置的 Ed25519 信任根（可公开）
 //   - 一个受控的 JS 引擎
 //   - 请求 / 验签 / 解密 / 执行 的骨架
 //
@@ -12,13 +12,14 @@
 //	# 1. 启动下发服务（另一个终端）
 //	server -addr :8443
 //
-//	# 2. 取公钥并配给加载器
-//	loader -server http://127.0.0.1:8443 -device dev-01
+//	# 2. 把服务端启动日志里的 PINNED_TRUST_ROOT 配给加载器
+//	loader -server http://127.0.0.1:8443 -device dev-01 -trust-root <root>
 package main
 
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -34,6 +35,7 @@ import (
 	"github.com/AsisYu/go-app/pkg/runtime"
 	runtimefake "github.com/AsisYu/go-app/pkg/runtime/fake"
 	runtimejs "github.com/AsisYu/go-app/pkg/runtime/js"
+	"github.com/AsisYu/go-app/pkg/trust"
 )
 
 func main() {
@@ -42,18 +44,19 @@ func main() {
 	build := flag.String("build", "build-20260101", "客户端构建标识")
 	engineName := flag.String("engine", "goja", "脚本引擎：goja | fake")
 	timeout := flag.Duration("timeout", 10*time.Second, "单次执行超时")
+	trustRoot := flag.String("trust-root", os.Getenv("APP_TRUST_ROOT"), "pinned base64url Ed25519 signing root")
 	flag.Parse()
 
-	// 1. 取服务端公钥（这一步是唯一信任传递：公钥本身可公开）
-	pubB64, err := fetchPubKey(*server)
+	// 1. 只从带外预置的 root 建立信任，再校验 root-signed signing kids。
+	rootPub, err := parseTrustRoot(*trustRoot)
 	if err != nil {
-		log.Fatalf("[boot] 取公钥失败: %v", err)
+		log.Fatalf("[boot] 信任根无效: %v", err)
 	}
-	verifier, err := lease.NewVerifierB64(pubB64)
+	verifier, err := fetchLeaseVerifier(*server, rootPub)
 	if err != nil {
-		log.Fatalf("[boot] 公钥无效: %v", err)
+		log.Fatalf("[boot] 租约签名公钥校验失败: %v", err)
 	}
-	fmt.Printf("[boot] 服务端公钥: %s...\n", pubB64[:16])
+	fmt.Printf("[boot] 信任根: %s...\n", base64.RawURLEncoding.EncodeToString(rootPub)[:16])
 
 	// 2. 选择引擎
 	var engine runtime.Engine
@@ -154,8 +157,6 @@ func (a *verifierAdapter) Verify(payload, signature []byte) error {
 	return a.v.VerifyRaw(payload, signature)
 }
 
-var _ = base64.RawURLEncoding
-var _ = os.Getenv
 // ────────────────────────────────────────────────────────────────
 // HTTP 实现
 // ────────────────────────────────────────────────────────────────
@@ -191,8 +192,8 @@ func (f *httpFetcher) Key(ctx context.Context, p runtime.SignedPayload) ([]byte,
 		Error string `json:"error"`
 	}
 	body := map[string]any{
-		"key_ref":  p.KeyRef,
-		"payload":  p.Payload,
+		"key_ref":   p.KeyRef,
+		"payload":   p.Payload,
 		"device_id": f.device,
 		"build_id":  f.build,
 	}
@@ -240,31 +241,67 @@ func postJSON(ctx context.Context, url string, body any, out any) error {
 	return json.Unmarshal(data, out)
 }
 
-// fetchPubKey 从服务端取验签公钥。
-func fetchPubKey(base string) (string, error) {
+func parseTrustRoot(encoded string) (ed25519.PublicKey, error) {
+	if encoded == "" {
+		return nil, fmt.Errorf("pass -trust-root or set APP_TRUST_ROOT")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("root must be %d bytes", ed25519.PublicKeySize)
+	}
+	return ed25519.PublicKey(raw), nil
+}
+
+func fetchLeaseVerifier(base string, pinnedRoot ed25519.PublicKey) (*lease.Verifier, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/pubkey", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/signing/keys", nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
-
 	var out struct {
-		PublicKey string `json:"public_key"`
+		SignedKids []struct {
+			KID           string `json:"kid"`
+			PublicKey     string `json:"public_key"`
+			RootSignature string `json:"root_signature"`
+		} `json:"signed_kids"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<10)).Decode(&out); err != nil {
-		return "", err
+		return nil, err
 	}
-	if out.PublicKey == "" {
-		return "", fmt.Errorf("empty public key")
+
+	st := trust.NewSigningTrust()
+	if err := st.PinRoot(pinnedRoot); err != nil {
+		return nil, err
 	}
-	return out.PublicKey, nil
+	for _, kid := range out.SignedKids {
+		pub, err := base64.RawURLEncoding.DecodeString(kid.PublicKey)
+		if err != nil {
+			return nil, err
+		}
+		sig, err := base64.RawURLEncoding.DecodeString(kid.RootSignature)
+		if err != nil {
+			return nil, err
+		}
+		if err := st.AddSignedKid(trust.SignedKid{
+			KID: kid.KID, PublicKey: ed25519.PublicKey(pub), RootSignature: sig,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	keys, err := st.VerifyKeys()
+	if err != nil {
+		return nil, err
+	}
+	return lease.NewVerifierWithKeys(keys)
 }
 
 // randomNonce 生成请求绑定随机数。

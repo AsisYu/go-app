@@ -6,6 +6,8 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -13,6 +15,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"os"
 	"time"
 
 	"crypto/sha256"
@@ -22,6 +25,7 @@ import (
 	"github.com/AsisYu/go-app/pkg/lease"
 	"github.com/AsisYu/go-app/pkg/payload"
 	"github.com/AsisYu/go-app/pkg/session"
+	"github.com/AsisYu/go-app/pkg/trust"
 )
 
 func main() {
@@ -31,17 +35,23 @@ func main() {
 	bind := flag.String("bind", "server-a", "绑定的服务器")
 	build := flag.String("build", "build-20260101", "构建标识")
 	version := flag.String("version", "1.0.0", "客户端版本")
+	trustRoot := flag.String("trust-root", os.Getenv("APP_TRUST_ROOT"), "pinned base64url Ed25519 signing root")
 	flag.Parse()
 
-	// 1. 取服务端公钥与当前密钥代
-	pub := must(httpGetJSON(*base+"/pubkey", nil))
-	pubKey := pub["public_key"].(string)
-	keyVersion := int(pub["key_version"].(float64))
-	verifier, err := lease.NewVerifierB64(pubKey)
+	// 1. 只从带外预置的 root 建立信任，再验证 root-signed signing kids。
+	rootPub, err := parsePinnedTrustRoot(*trustRoot)
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Printf("[1] 服务端公钥: %s... key_version=%d\n", pubKey[:16], keyVersion)
+	verifier, err := fetchLeaseVerifier(context.Background(), *base, rootPub)
+	if err != nil {
+		log.Fatalf("[1] 租约信任建立失败: %v", err)
+	}
+	keyVersion, err := fetchActiveKeyVersion(context.Background(), *base)
+	if err != nil {
+		log.Fatalf("[1] 加密密钥代获取失败: %v", err)
+	}
+	fmt.Printf("[1] pinned root 已加载，当前加密密钥代=%d\n", keyVersion)
 
 	// 2. 生成本次会话的一次性密钥对 —— 私钥永不出本进程
 	pair, err := session.NewEphemeralPair()
@@ -54,13 +64,13 @@ func main() {
 
 	// 3. 请求租约
 	reqBody := map[string]any{
-		"subject":       *subject,
-		"device_id":     *device,
-		"bind_server":   *bind,
-		"build_id":      *build,
+		"subject":        *subject,
+		"device_id":      *device,
+		"bind_server":    *bind,
+		"build_id":       *build,
 		"client_version": *version,
-		"client_pub":    clientPub,
-		"capabilities":  []string{"general", "chat"},
+		"client_pub":     clientPub,
+		"capabilities":   []string{"general", "chat"},
 	}
 	resp, status, err := httpPostJSON(*base+"/issue", reqBody)
 	if err != nil {
@@ -83,12 +93,13 @@ func main() {
 		log.Fatal(err)
 	}
 	grant, err := verifier.Verify(signed, lease.Expect{
-		DeviceID:      *device,
-		ServerID:      *bind,
-		BuildID:       *build,
-		Session:       sid,
-		KeyVersion:    keyVersion,
-		EphemeralPub:  srvPubRaw,
+		DeviceID:     *device,
+		SubjectHash:  lease.SubjectHash(*subject),
+		ServerID:     *bind,
+		BuildID:      *build,
+		Session:      sid,
+		KeyVersion:   keyVersion,
+		EphemeralPub: srvPubRaw,
 	}, time.Now())
 	if err != nil {
 		log.Fatalf("[4] 租约校验失败: %v", err)
@@ -190,9 +201,99 @@ func keysOf(m map[string]any) []string {
 	return out
 }
 
-func httpGetJSON(url string, body any) (map[string]any, error) {
-	out, _, err := httpPostJSON(url, body)
-	return out, err
+func parsePinnedTrustRoot(encoded string) (ed25519.PublicKey, error) {
+	if encoded == "" {
+		return nil, fmt.Errorf("trust root is required: pass -trust-root or set APP_TRUST_ROOT")
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("trust root is not valid base64url: %w", err)
+	}
+	if len(raw) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("trust root must be %d bytes", ed25519.PublicKeySize)
+	}
+	return ed25519.PublicKey(raw), nil
+}
+
+func fetchLeaseVerifier(ctx context.Context, base string, pinnedRoot ed25519.PublicKey) (*lease.Verifier, error) {
+	var out struct {
+		SignedKids []struct {
+			KID           string `json:"kid"`
+			PublicKey     string `json:"public_key"`
+			RootSignature string `json:"root_signature"`
+		} `json:"signed_kids"`
+	}
+	if err := httpGetJSON(ctx, base+"/signing/keys", &out); err != nil {
+		return nil, err
+	}
+
+	st := trust.NewSigningTrust()
+	if err := st.PinRoot(pinnedRoot); err != nil {
+		return nil, err
+	}
+	for _, kid := range out.SignedKids {
+		pubRaw, err := base64.RawURLEncoding.DecodeString(kid.PublicKey)
+		if err != nil {
+			return nil, fmt.Errorf("signing kid %q public key: %w", kid.KID, err)
+		}
+		rootSig, err := base64.RawURLEncoding.DecodeString(kid.RootSignature)
+		if err != nil {
+			return nil, fmt.Errorf("signing kid %q root signature: %w", kid.KID, err)
+		}
+		if err := st.AddSignedKid(trust.SignedKid{
+			KID:           kid.KID,
+			PublicKey:     ed25519.PublicKey(pubRaw),
+			RootSignature: rootSig,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	keys, err := st.VerifyKeys()
+	if err != nil {
+		return nil, err
+	}
+	return lease.NewVerifierWithKeys(keys)
+}
+
+func fetchActiveKeyVersion(ctx context.Context, base string) (int, error) {
+	var out struct {
+		Keys []struct {
+			Epoch uint64 `json:"epoch"`
+			State string `json:"state"`
+		} `json:"keys"`
+	}
+	if err := httpGetJSON(ctx, base+"/keys", &out); err != nil {
+		return 0, err
+	}
+	var active uint64
+	for _, key := range out.Keys {
+		if key.State == "active" && key.Epoch > active {
+			active = key.Epoch
+		}
+	}
+	if active == 0 {
+		return 0, fmt.Errorf("server has no active encryption key")
+	}
+	if active > uint64(^uint(0)>>1) {
+		return 0, fmt.Errorf("active key epoch %d overflows int", active)
+	}
+	return int(active), nil
+}
+
+func httpGetJSON(ctx context.Context, url string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := (&http.Client{Timeout: 10 * time.Second}).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("GET %s: status %d", url, resp.StatusCode)
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out)
 }
 
 func httpPostJSON(url string, body any) (map[string]any, int, error) {
@@ -224,11 +325,4 @@ func httpPostJSON(url string, body any) (map[string]any, int, error) {
 	out := map[string]any{}
 	_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out)
 	return out, resp.StatusCode, nil
-}
-
-func must(v map[string]any, err error) map[string]any {
-	if err != nil {
-		log.Fatal(err)
-	}
-	return v
 }
