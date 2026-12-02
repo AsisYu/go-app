@@ -4,6 +4,7 @@
 package trust
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
@@ -24,6 +25,7 @@ var (
 	ErrRevoked        = errors.New("trust: key revoked")
 	ErrRootSignature  = errors.New("trust: root signature verification failed")
 	ErrInvalidKey     = errors.New("trust: invalid key material")
+	ErrKidConflict    = errors.New("trust: conflicting public keys for key_kid")
 )
 
 const signingDomain = "goapp.trust.signing-kid.v1"
@@ -36,40 +38,11 @@ type SignedKid struct {
 	RootSignature []byte
 }
 
-// SignKid signs the (kid, public-key) binding with the offline root private
-// key.  This helper is for the offline/issuing side; production root keys
-// should stay in a KMS/HSM.
-func SignKid(rootPriv ed25519.PrivateKey, kid string, pub ed25519.PublicKey) ([]byte, error) {
-	if len(rootPriv) != ed25519.PrivateKeySize {
-		return nil, fmt.Errorf("%w: ed25519 private key must be %d bytes", ErrInvalidKey, ed25519.PrivateKeySize)
-	}
-	if err := validateKID(kid); err != nil {
-		return nil, err
-	}
-	if len(pub) != ed25519.PublicKeySize {
-		return nil, fmt.Errorf("%w: ed25519 public key must be %d bytes", ErrInvalidKey, ed25519.PublicKeySize)
-	}
-	return ed25519.Sign(rootPriv, signingKidMessage(kid, pub)), nil
-}
-
-// VerifyKid verifies the offline root signature over (kid, public-key).
-func VerifyKid(rootPub ed25519.PublicKey, kid string, pub ed25519.PublicKey, sig []byte) error {
-	if len(rootPub) != ed25519.PublicKeySize {
-		return fmt.Errorf("%w: ed25519 public key must be %d bytes", ErrInvalidKey, ed25519.PublicKeySize)
-	}
-	if err := validateKID(kid); err != nil {
-		return err
-	}
-	if len(pub) != ed25519.PublicKeySize {
-		return fmt.Errorf("%w: ed25519 public key must be %d bytes", ErrInvalidKey, ed25519.PublicKeySize)
-	}
-	if !ed25519.Verify(rootPub, signingKidMessage(kid, pub), sig) {
-		return ErrRootSignature
-	}
-	return nil
-}
-
-func signingKidMessage(kid string, pub ed25519.PublicKey) []byte {
+// SigningKidMessage returns the canonical, domain-separated message that the
+// offline issuer signs and the client verifies for a (kid, public-key)
+// binding.  It is exported so the separate server-side signing package shares
+// a single definition of the message bytes.
+func SigningKidMessage(kid string, pub ed25519.PublicKey) []byte {
 	h := sha256.New()
 	h.Write([]byte(signingDomain))
 	h.Write([]byte{0})
@@ -77,6 +50,23 @@ func signingKidMessage(kid string, pub ed25519.PublicKey) []byte {
 	h.Write([]byte{0})
 	h.Write(pub)
 	return h.Sum(nil)
+}
+
+// VerifyKid verifies the offline root signature over (kid, public-key).
+func VerifyKid(rootPub ed25519.PublicKey, kid string, pub ed25519.PublicKey, sig []byte) error {
+	if len(rootPub) != ed25519.PublicKeySize {
+		return fmt.Errorf("%w: ed25519 public key must be %d bytes", ErrInvalidKey, ed25519.PublicKeySize)
+	}
+	if err := ValidateKID(kid); err != nil {
+		return err
+	}
+	if len(pub) != ed25519.PublicKeySize {
+		return fmt.Errorf("%w: ed25519 public key must be %d bytes", ErrInvalidKey, ed25519.PublicKeySize)
+	}
+	if !ed25519.Verify(rootPub, SigningKidMessage(kid, pub), sig) {
+		return ErrRootSignature
+	}
+	return nil
 }
 
 // SigningTrust holds client-side signing trust.  Either the root public key
@@ -111,7 +101,7 @@ func (t *SigningTrust) PinRoot(pub ed25519.PublicKey) error {
 // PinKid directly pins a signing kid to a public key.  This is the
 // kid-allowlist mode and does not require a root.
 func (t *SigningTrust) PinKid(kid string, pub ed25519.PublicKey) error {
-	if err := validateKID(kid); err != nil {
+	if err := ValidateKID(kid); err != nil {
 		return err
 	}
 	if len(pub) != ed25519.PublicKeySize {
@@ -135,7 +125,9 @@ func (t *SigningTrust) AddSignedKid(sk SignedKid) error {
 }
 
 // VerifyKeys returns the trusted signing kid -> public key map for an
-// envelopev2.TrustBundle.  It rejects an empty or unconfigured trust set.
+// envelopev2.TrustBundle.  It rejects an empty or unconfigured trust set, and
+// rejects a kid that is pinned to one public key while also being signed to a
+// different public key.
 func (t *SigningTrust) VerifyKeys() (map[string]ed25519.PublicKey, error) {
 	if !t.hasRoot && len(t.pins) == 0 && len(t.signedKids) == 0 {
 		return nil, ErrNoRootOrPin
@@ -145,6 +137,12 @@ func (t *SigningTrust) VerifyKeys() (map[string]ed25519.PublicKey, error) {
 		out[kid] = append(ed25519.PublicKey(nil), pub...)
 	}
 	for kid, pub := range t.signedKids {
+		if existing, ok := out[kid]; ok {
+			if !bytes.Equal(existing, pub) {
+				return nil, fmt.Errorf("%w: %s", ErrKidConflict, kid)
+			}
+			continue
+		}
 		out[kid] = append(ed25519.PublicKey(nil), pub...)
 	}
 	if len(out) == 0 {
@@ -173,7 +171,7 @@ func NewEncryptionTrust(store *keystore.EncryptionStore, allowlist []string) (*E
 	}
 	m := make(map[string]struct{}, len(allowlist))
 	for _, kid := range allowlist {
-		if err := validateKID(kid); err != nil {
+		if err := ValidateKID(kid); err != nil {
 			return nil, err
 		}
 		m[kid] = struct{}{}
@@ -195,10 +193,13 @@ func (t *EncryptionTrust) Resolver() envelopev2.KeyResolver { return t }
 
 // State implements envelopev2.KeyResolver.
 func (t *EncryptionTrust) State(ctx context.Context, keyKID []byte, keyEpoch uint64) (envelopev2.KeyState, error) {
+	if t.clock == nil {
+		t.clock = time.Now
+	}
 	if err := t.checkAllowed(keyKID); err != nil {
 		return 0, err
 	}
-	st, err := t.store.State(string(keyKID), keyEpoch)
+	st, err := t.store.State(string(keyKID), keyEpoch, t.clock())
 	if err != nil {
 		if errors.Is(err, keystore.ErrNoSuchKey) {
 			return 0, ErrUnknownKid
@@ -249,7 +250,8 @@ func (t *EncryptionTrust) checkAllowed(keyKID []byte) error {
 	return nil
 }
 
-func validateKID(kid string) error {
+// ValidateKID reports whether kid is a non-empty key identifier.
+func ValidateKID(kid string) error {
 	if kid == "" {
 		return fmt.Errorf("%w: empty kid", ErrInvalidKey)
 	}

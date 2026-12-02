@@ -134,7 +134,7 @@ func TestEncryptionRevokeBlocksOpenAndState(t *testing.T) {
 	if _, err := ks.Open("kid-a", 1, now); !errors.Is(err, ErrRevoked) {
 		t.Fatalf("revoked epoch must be rejected, got %v", err)
 	}
-	st, err := ks.State("kid-a", 1)
+	st, err := ks.State("kid-a", 1, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestEncryptionRevokeKIDBlocksAllEpochs(t *testing.T) {
 
 func TestEncryptionStateUnknown(t *testing.T) {
 	ks := NewEncryptionStore()
-	if _, err := ks.State("missing", 1); !errors.Is(err, ErrNoSuchKey) {
+	if _, err := ks.State("missing", 1, time.Now()); !errors.Is(err, ErrNoSuchKey) {
 		t.Fatalf("unknown kid must be rejected, got %v", err)
 	}
 }
@@ -251,7 +251,7 @@ func TestEncryptionRotateConcurrent(t *testing.T) {
 				}
 				_, _ = ks.Active("kid-a", now)
 				_, _ = ks.Open("kid-a", 1, now)
-				_, _ = ks.State("kid-a", 1)
+				_, _ = ks.State("kid-a", 1, now)
 				_ = ks.List()
 			}
 		}()
@@ -453,15 +453,23 @@ func TestEncryptionActiveRejectsNoPreferredOrNotYetValid(t *testing.T) {
 	}
 }
 
-func TestEncryptionRotateRejectsWhenNoActive(t *testing.T) {
+func TestEncryptionRotateFromEmptyCreatesFirstEpoch(t *testing.T) {
 	ks := NewEncryptionStore()
 	now := time.Now()
-	if _, err := ks.Rotate("kid-a", now, 0); !errors.Is(err, ErrNoActiveKey) {
-		t.Fatalf("rotate without active must fail, got %v", err)
+	next, err := ks.Rotate("kid-a", now, 0)
+	if err != nil {
+		t.Fatalf("rotate without active must generate the first epoch, got %v", err)
+	}
+	if next.Epoch != 1 || next.State != EncryptionActive {
+		t.Fatalf("unexpected first epoch: %+v", next)
+	}
+	active, err := ks.Active("kid-a", now)
+	if err != nil || active.Epoch != 1 {
+		t.Fatalf("active = %+v, %v", active, err)
 	}
 }
 
-func TestEncryptionRotateRejectsExistingNextEpoch(t *testing.T) {
+func TestEncryptionRotateSkipsExistingDecryptOnlyEpoch(t *testing.T) {
 	ks := NewEncryptionStore()
 	now := time.Now()
 	if _, err := ks.Generate("kid-a", 1, now, 0); err != nil {
@@ -475,8 +483,19 @@ func TestEncryptionRotateRejectsExistingNextEpoch(t *testing.T) {
 	if err := ks.Import(EncryptionEntry{KID: "kid-a", Epoch: 2, Key: key, State: EncryptionDecryptOnly}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ks.Rotate("kid-a", now, 0); !errors.Is(err, ErrKeyExists) {
-		t.Fatalf("rotate into existing epoch must fail, got %v", err)
+	next, err := ks.Rotate("kid-a", now, 0)
+	if err != nil {
+		t.Fatalf("rotate must skip the occupied epoch, got %v", err)
+	}
+	if next.Epoch != 3 {
+		t.Fatalf("rotated epoch = %d, want 3", next.Epoch)
+	}
+	old, err := ks.Open("kid-a", 1, now)
+	if err != nil || old.State != EncryptionDecryptOnly {
+		t.Fatalf("epoch 1 should be decrypt-only, got %+v, %v", old, err)
+	}
+	if _, err := ks.Open("kid-a", 2, now); err != nil {
+		t.Fatalf("imported decrypt-only epoch must still open, got %v", err)
 	}
 }
 
@@ -501,8 +520,8 @@ func TestSigningStateAndRotateSeams(t *testing.T) {
 	if _, err := ks.Active(); !errors.Is(err, ErrNoActiveKey) {
 		t.Fatalf("empty store active must fail, got %v", err)
 	}
-	if _, err := ks.Rotate("next"); !errors.Is(err, ErrNoActiveKey) {
-		t.Fatalf("rotate without active must fail, got %v", err)
+	if next, err := ks.Rotate("next"); err != nil || next.KID != "next" || next.State != SigningActive {
+		t.Fatalf("rotate without active must generate a fresh kid, got %+v, %v", next, err)
 	}
 	if _, err := ks.Generate("signing-1"); err != nil {
 		t.Fatal(err)
@@ -511,7 +530,7 @@ func TestSigningStateAndRotateSeams(t *testing.T) {
 	if err != nil || st != SigningActive {
 		t.Fatalf("state = %v, %v", st, err)
 	}
-	if _, err := ks.Rotate("signing-1"); !errors.Is(err, ErrInvalidKey) {
+	if _, err := ks.Rotate("next"); !errors.Is(err, ErrInvalidKey) {
 		t.Fatalf("same kid rotate must fail, got %v", err)
 	}
 	if _, err := ks.Generate("signing-2"); err != nil {
@@ -528,5 +547,374 @@ func TestSigningStateAndRotateSeams(t *testing.T) {
 	}
 	if st, _ := ks.State("signing-1"); st != SigningRevoked {
 		t.Fatalf("revoked state = %v", st)
+	}
+}
+
+func TestEncryptionOpenRejectsNotYetValid(t *testing.T) {
+	ks := NewEncryptionStore()
+	now := time.Now()
+	if _, err := ks.Generate("kid-a", 1, now.Add(time.Hour), 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ks.Open("kid-a", 1, now); !errors.Is(err, ErrNotYetValid) {
+		t.Fatalf("future epoch must not decrypt, got %v", err)
+	}
+	if _, err := ks.State("kid-a", 1, now); !errors.Is(err, ErrNotYetValid) {
+		t.Fatalf("future epoch state must be rejected, got %v", err)
+	}
+	// At its NotBefore the epoch becomes usable.
+	if _, err := ks.Open("kid-a", 1, now.Add(time.Hour)); err != nil {
+		t.Fatalf("valid epoch should decrypt, got %v", err)
+	}
+}
+
+func TestEncryptionStateReflectsExpiry(t *testing.T) {
+	ks := NewEncryptionStore()
+	now := time.Now()
+	if _, err := ks.Generate("kid-a", 1, now, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	// An expired active epoch is downgraded to decrypt-only: it may still open
+	// historical data but no longer seals.
+	st, err := ks.State("kid-a", 1, now.Add(2*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st != EncryptionDecryptOnly {
+		t.Fatalf("expired active state = %v, want decrypt-only", st)
+	}
+	if _, err := ks.Active("kid-a", now.Add(2*time.Hour)); !errors.Is(err, ErrNoActiveKey) {
+		t.Fatalf("expired epoch must not seal, got %v", err)
+	}
+	if _, err := ks.Open("kid-a", 1, now.Add(2*time.Hour)); err != nil {
+		t.Fatalf("historical decrypt must still work, got %v", err)
+	}
+}
+
+func TestEncryptionImportRejectsZeroKeyAndEpoch(t *testing.T) {
+	ks := NewEncryptionStore()
+	now := time.Now()
+	if err := ks.Import(EncryptionEntry{KID: "kid-a", Epoch: 0, Key: [32]byte{1}, State: EncryptionActive, CreatedAt: now}); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("epoch 0 must be rejected, got %v", err)
+	}
+	if err := ks.Import(EncryptionEntry{KID: "kid-a", Epoch: 1, Key: [32]byte{}, State: EncryptionActive, CreatedAt: now}); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("all-zero key must be rejected, got %v", err)
+	}
+}
+
+func TestSigningListIncludesRevokedAt(t *testing.T) {
+	ks := NewSigningStore()
+	if _, err := ks.Generate("signing-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Revoke("signing-1"); err != nil {
+		t.Fatal(err)
+	}
+	list := ks.List()
+	if len(list) != 1 {
+		t.Fatalf("list len = %d, want 1", len(list))
+	}
+	if list[0].RevokedAt == "" {
+		t.Fatal("List must include RevokedAt for a revoked kid")
+	}
+}
+
+func TestSigningRevokePreferredThenRotate(t *testing.T) {
+	ks := NewSigningStore()
+	if _, err := ks.Generate("signing-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Revoke("signing-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ks.Active(); !errors.Is(err, ErrNoActiveKey) {
+		t.Fatalf("revoked preferred must not be active, got %v", err)
+	}
+	next, err := ks.Rotate("signing-2")
+	if err != nil {
+		t.Fatalf("rotate after revoke failed: %v", err)
+	}
+	if next.KID != "signing-2" || next.State != SigningActive {
+		t.Fatalf("unexpected next: %+v", next)
+	}
+	active, err := ks.Active()
+	if err != nil || active.KID != "signing-2" {
+		t.Fatalf("active = %+v, %v", active, err)
+	}
+}
+
+func TestSigningRevokePreferredPromotesNextActive(t *testing.T) {
+	ks := NewSigningStore()
+	if _, err := ks.Generate("signing-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ks.Generate("signing-b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Revoke("signing-a"); err != nil {
+		t.Fatal(err)
+	}
+	active, err := ks.Active()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active.KID != "signing-b" {
+		t.Fatalf("active kid = %s, want signing-b", active.KID)
+	}
+}
+
+func TestSigningSetPreferredRecovery(t *testing.T) {
+	ks := NewSigningStore()
+	if _, err := ks.Generate("signing-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ks.Generate("signing-b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.SetPreferred("signing-b"); err != nil {
+		t.Fatal(err)
+	}
+	active, _ := ks.Active()
+	if active.KID != "signing-b" {
+		t.Fatalf("active kid = %s, want signing-b", active.KID)
+	}
+	if err := ks.SetPreferred("missing"); !errors.Is(err, ErrNoSuchKey) {
+		t.Fatalf("missing kid must fail, got %v", err)
+	}
+	if err := ks.Revoke("signing-b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.SetPreferred("signing-b"); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("revoked kid must not become preferred, got %v", err)
+	}
+}
+
+func TestSigningRotateRespectsSetPreferred(t *testing.T) {
+	ks := NewSigningStore()
+	if _, err := ks.Generate("signing-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ks.Generate("signing-b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.SetPreferred("signing-b"); err != nil {
+		t.Fatal(err)
+	}
+	next, err := ks.Rotate("signing-c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.KID != "signing-c" {
+		t.Fatalf("next kid = %s, want signing-c", next.KID)
+	}
+	// The operator's preferred kid is the one retired; the other active kid is
+	// left untouched.
+	if _, err := ks.Get("signing-b"); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("signing-b must be revoked, got %v", err)
+	}
+	if _, err := ks.Get("signing-a"); err != nil {
+		t.Fatalf("signing-a must remain active, got %v", err)
+	}
+	active, _ := ks.Active()
+	if active.KID != "signing-c" {
+		t.Fatalf("active kid = %s, want signing-c", active.KID)
+	}
+}
+
+func TestEncryptionRevokeActiveThenRotate(t *testing.T) {
+	ks := NewEncryptionStore()
+	now := time.Now()
+	if _, err := ks.Generate("kid-a", 1, now, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Revoke("kid-a", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ks.Active("kid-a", now); !errors.Is(err, ErrNoActiveKey) {
+		t.Fatalf("revoked active must not seal, got %v", err)
+	}
+	next, err := ks.Rotate("kid-a", now, 0)
+	if err != nil {
+		t.Fatalf("rotate after revoke failed: %v", err)
+	}
+	if next.Epoch != 2 || next.State != EncryptionActive {
+		t.Fatalf("unexpected next: %+v", next)
+	}
+	active, err := ks.Active("kid-a", now)
+	if err != nil || active.Epoch != 2 {
+		t.Fatalf("active = %+v, %v", active, err)
+	}
+}
+
+func TestSigningConcurrentRevokeRotate(t *testing.T) {
+	const iters = 200
+	for i := 0; i < iters; i++ {
+		ks := NewSigningStore()
+		if _, err := ks.Generate("signing-1"); err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var revokeErr, rotateErr error
+		var next *SigningEntry
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			revokeErr = ks.Revoke("signing-1")
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			next, rotateErr = ks.Rotate("signing-2")
+		}()
+		close(start)
+		wg.Wait()
+
+		if revokeErr != nil {
+			t.Fatalf("revoke failed: %v", revokeErr)
+		}
+		if rotateErr != nil {
+			t.Fatalf("rotate failed: %v", rotateErr)
+		}
+		if next == nil || next.KID != "signing-2" || next.State != SigningActive {
+			t.Fatalf("next = %+v", next)
+		}
+		if _, err := ks.Get("signing-1"); !errors.Is(err, ErrRevoked) {
+			t.Fatalf("signing-1 must be revoked, got %v", err)
+		}
+		active, err := ks.Active()
+		if err != nil || active.KID != "signing-2" {
+			t.Fatalf("active = %+v, %v", active, err)
+		}
+	}
+}
+
+func TestEncryptionConcurrentRevokeRotate(t *testing.T) {
+	const iters = 200
+	for i := 0; i < iters; i++ {
+		ks := NewEncryptionStore()
+		now := time.Now()
+		if _, err := ks.Generate("kid-a", 1, now, 0); err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var revokeErr, rotateErr error
+		var next *EncryptionEntry
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			revokeErr = ks.Revoke("kid-a", 1)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			next, rotateErr = ks.Rotate("kid-a", now, 0)
+		}()
+		close(start)
+		wg.Wait()
+
+		if revokeErr != nil {
+			t.Fatalf("revoke failed: %v", revokeErr)
+		}
+		if rotateErr != nil {
+			t.Fatalf("rotate failed: %v", rotateErr)
+		}
+		if next == nil || next.Epoch != 2 || next.State != EncryptionActive {
+			t.Fatalf("next = %+v", next)
+		}
+		if _, err := ks.Open("kid-a", 1, now); !errors.Is(err, ErrRevoked) {
+			t.Fatalf("epoch 1 must be revoked, got %v", err)
+		}
+		active, err := ks.Active("kid-a", now)
+		if err != nil || active.Epoch != 2 {
+			t.Fatalf("active = %+v, %v", active, err)
+		}
+	}
+}
+
+func TestEncryptionValidateAndErrorPaths(t *testing.T) {
+	ks := NewEncryptionStore()
+	now := time.Now()
+
+	if _, err := ks.Open("", 1, now); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("empty kid open must fail, got %v", err)
+	}
+	if _, err := ks.Active("", now); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("empty kid active must fail, got %v", err)
+	}
+	if _, err := ks.Rotate("", now, 0); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("empty kid rotate must fail, got %v", err)
+	}
+	if _, err := ks.State("", 1, now); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("empty kid state must fail, got %v", err)
+	}
+	if err := ks.SetState("", 1, EncryptionActive); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("empty kid set-state must fail, got %v", err)
+	}
+	if err := ks.SetState("kid-a", 1, EncryptionState(99)); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("invalid state must fail, got %v", err)
+	}
+	if err := ks.RevokeKID(""); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("empty kid revoke-kid must fail, got %v", err)
+	}
+	if err := ks.RevokeKID("missing"); !errors.Is(err, ErrNoSuchKey) {
+		t.Fatalf("missing kid revoke-kid must fail, got %v", err)
+	}
+	if _, err := ks.Generate("", 1, now, 0); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("empty kid generate must fail, got %v", err)
+	}
+}
+
+func TestEncryptionListIncludesRevokedAt(t *testing.T) {
+	ks := NewEncryptionStore()
+	now := time.Now()
+	if _, err := ks.Generate("kid-a", 1, now, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := ks.Revoke("kid-a", 1); err != nil {
+		t.Fatal(err)
+	}
+	list := ks.List()
+	if len(list) != 1 {
+		t.Fatalf("list len = %d, want 1", len(list))
+	}
+	if list[0].RevokedAt == "" {
+		t.Fatal("List must include RevokedAt for a revoked epoch")
+	}
+}
+
+func TestSigningValidateAndErrorPaths(t *testing.T) {
+	ks := NewSigningStore()
+	if _, err := ks.Get(""); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("empty kid get must fail, got %v", err)
+	}
+	if _, err := ks.State(""); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("empty kid state must fail, got %v", err)
+	}
+	if err := ks.SetState("", SigningActive); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("empty kid set-state must fail, got %v", err)
+	}
+	if err := ks.SetState("missing", SigningActive); !errors.Is(err, ErrNoSuchKey) {
+		t.Fatalf("missing kid set-state must fail, got %v", err)
+	}
+	if err := ks.SetPreferred(""); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("empty kid set-preferred must fail, got %v", err)
+	}
+	if err := ks.SetPreferred("missing"); !errors.Is(err, ErrNoSuchKey) {
+		t.Fatalf("missing kid set-preferred must fail, got %v", err)
+	}
+	if err := ks.Import("", make([]byte, ed25519.PrivateKeySize)); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("empty kid import must fail, got %v", err)
+	}
+}
+
+func TestAuditLogNilReceiver(t *testing.T) {
+	var l *AuditLog
+	l.Record(AuditEvent{Kind: AuditGenerate, KID: "kid-a"})
+	if got := l.Snapshot(); got != nil {
+		t.Fatalf("nil Snapshot = %v, want nil", got)
 	}
 }

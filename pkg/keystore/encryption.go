@@ -76,14 +76,22 @@ func (s *EncryptionStore) Generate(kid string, epoch uint64, now time.Time, ttl 
 }
 
 // Import installs an externally supplied encryption entry (for disaster
-// recovery or escrow).  It never mutates preferred state if the imported
-// epoch is older than the current preferred epoch.
+// recovery or escrow).  It rejects an all-zero key or a zero epoch, which can
+// only come from a broken or malicious external source.  It never mutates
+// preferred state if the imported epoch is older than the current preferred
+// epoch.
 func (s *EncryptionStore) Import(e EncryptionEntry) error {
 	if err := validateKID(e.KID); err != nil {
 		return err
 	}
 	if err := validateEncryptionState(e.State); err != nil {
 		return err
+	}
+	if e.Epoch == 0 {
+		return fmt.Errorf("%w: epoch must be non-zero", ErrInvalidKey)
+	}
+	if allZeroKey(e.Key) {
+		return fmt.Errorf("%w: all-zero key material", ErrInvalidKey)
 	}
 
 	s.mu.Lock()
@@ -137,13 +145,13 @@ func (s *EncryptionStore) Active(kid string, now time.Time) (*EncryptionEntry, e
 }
 
 // Open returns the key for decryption.  Active and decrypt-only epochs are
-// accepted; revoked epochs are rejected.  Historical decryption deliberately
-// ignores NotAfter because old data was written before expiry.
+// accepted; revoked epochs are rejected.  NotBefore is enforced: an epoch that
+// has not yet become valid must not decrypt anything.  Historical decryption
+// deliberately ignores NotAfter because old data was written before expiry.
 func (s *EncryptionStore) Open(kid string, epoch uint64, now time.Time) (*EncryptionEntry, error) {
 	if err := validateKID(kid); err != nil {
 		return nil, err
 	}
-	_ = now // reserved for future purpose-specific decryption checks
 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -158,12 +166,18 @@ func (s *EncryptionStore) Open(kid string, epoch uint64, now time.Time) (*Encryp
 	if e.State != EncryptionActive && e.State != EncryptionDecryptOnly {
 		return nil, ErrRevoked
 	}
+	if !e.NotBefore.IsZero() && now.Before(e.NotBefore) {
+		return nil, ErrNotYetValid
+	}
 	return cloneEncryptionEntry(e), nil
 }
 
-// State reports the lifecycle state for an epoch without returning key
-// material.
-func (s *EncryptionStore) State(kid string, epoch uint64) (EncryptionState, error) {
+// State reports the effective lifecycle state for an epoch at the given time,
+// without returning key material.  A revoked epoch reports revoked.  A
+// not-yet-valid epoch is an error.  An expired active epoch is downgraded to
+// decrypt-only because it may still open historical ciphertext but must not
+// seal new data.
+func (s *EncryptionStore) State(kid string, epoch uint64, now time.Time) (EncryptionState, error) {
 	if err := validateKID(kid); err != nil {
 		return 0, err
 	}
@@ -175,15 +189,26 @@ func (s *EncryptionStore) State(kid string, epoch uint64) (EncryptionState, erro
 	if !ok {
 		return 0, ErrNoSuchKey
 	}
+	if e.State == EncryptionRevoked {
+		return EncryptionRevoked, nil
+	}
+	if !e.NotBefore.IsZero() && now.Before(e.NotBefore) {
+		return 0, ErrNotYetValid
+	}
+	if !e.NotAfter.IsZero() && !now.Before(e.NotAfter) && e.State == EncryptionActive {
+		return EncryptionDecryptOnly, nil
+	}
 	return e.State, nil
 }
 
 // Rotate atomically demotes the current preferred epoch to decrypt-only and
-// creates a new active epoch.  The previous implementation unlocked between
-// "read current" and "generate next", which allowed two concurrent rotations
-// to observe the same current epoch.  This implementation holds the write
-// lock across the whole decision and only performs key generation before the
-// lock.
+// creates a new active epoch.  The next epoch is derived from the maximum
+// epoch ever seen for the kid (not from the preferred pointer), so rotation
+// keeps working even after the active epoch has been revoked and no active
+// epoch remains.  The previous implementation unlocked between "read current"
+// and "generate next", which allowed two concurrent rotations to observe the
+// same current epoch; this implementation holds the write lock across the
+// whole decision and only performs key generation before the lock.
 func (s *EncryptionStore) Rotate(kid string, now time.Time, ttl time.Duration) (*EncryptionEntry, error) {
 	if err := validateKID(kid); err != nil {
 		return nil, err
@@ -196,25 +221,28 @@ func (s *EncryptionStore) Rotate(kid string, now time.Time, ttl time.Duration) (
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	curEpoch, ok := s.preferred[kid]
-	if !ok || curEpoch == 0 {
-		return nil, ErrNoActiveKey
-	}
-	cur, ok := s.entries[encryptionID{kid: kid, epoch: curEpoch}]
-	if !ok {
-		return nil, ErrNoActiveKey
-	}
-	if cur.State != EncryptionActive {
-		return nil, ErrNoActiveKey
-	}
+	// Normalise preferred and recover the base epoch.  Using the highest epoch
+	// ever recorded means a revoked active epoch (or a decrypt-only gap) does
+	// not wedge rotation.
+	s.recomputePreferredLocked(kid)
 
-	nextEpoch := curEpoch + 1
+	var maxEpoch uint64
+	for id := range s.entries {
+		if id.kid == kid && id.epoch > maxEpoch {
+			maxEpoch = id.epoch
+		}
+	}
+	nextEpoch := maxEpoch + 1
 	nextID := encryptionID{kid: kid, epoch: nextEpoch}
-	if _, exists := s.entries[nextID]; exists {
-		return nil, fmt.Errorf("%w: %s/%d", ErrKeyExists, kid, nextEpoch)
+
+	note := ""
+	if curEpoch, ok := s.preferred[kid]; ok && curEpoch != 0 {
+		if cur, ok := s.entries[encryptionID{kid: kid, epoch: curEpoch}]; ok && cur.State == EncryptionActive {
+			cur.State = EncryptionDecryptOnly
+			note = fmt.Sprintf("demoted epoch %d to decrypt-only", curEpoch)
+		}
 	}
 
-	cur.State = EncryptionDecryptOnly
 	next := &EncryptionEntry{
 		KID:       kid,
 		Epoch:     nextEpoch,
@@ -230,12 +258,14 @@ func (s *EncryptionStore) Rotate(kid string, now time.Time, ttl time.Duration) (
 	s.preferred[kid] = nextEpoch
 
 	if s.audit != nil {
-		s.audit.Record(AuditEvent{Kind: AuditRotate, KID: kid, Epoch: nextEpoch, Note: fmt.Sprintf("demoted epoch %d to decrypt-only", curEpoch)})
+		s.audit.Record(AuditEvent{Kind: AuditRotate, KID: kid, Epoch: nextEpoch, Note: note})
 	}
 	return cloneEncryptionEntry(next), nil
 }
 
-// SetState changes the lifecycle state of an epoch.
+// SetState changes the lifecycle state of an epoch.  After the change the
+// preferred epoch for the kid is recomputed, so revoking the active epoch
+// cannot leave the store without a sealable key.
 func (s *EncryptionStore) SetState(kid string, epoch uint64, st EncryptionState) error {
 	if err := validateKID(kid); err != nil {
 		return err
@@ -252,9 +282,17 @@ func (s *EncryptionStore) SetState(kid string, epoch uint64, st EncryptionState)
 		return ErrNoSuchKey
 	}
 	e.State = st
-	if st == EncryptionRevoked && e.RevokedAt.IsZero() {
-		e.RevokedAt = time.Now()
+	switch st {
+	case EncryptionRevoked:
+		if e.RevokedAt.IsZero() {
+			e.RevokedAt = time.Now()
+		}
+	case EncryptionActive:
+		// A reactivated epoch is no longer revoked; clear its revoked stamp so
+		// List does not report a stale revocation time.
+		e.RevokedAt = time.Time{}
 	}
+	s.recomputePreferredLocked(kid)
 	if s.audit != nil && st == EncryptionRevoked {
 		s.audit.Record(AuditEvent{Kind: AuditRevoke, KID: kid, Epoch: epoch})
 	}
@@ -267,7 +305,9 @@ func (s *EncryptionStore) Revoke(kid string, epoch uint64) error {
 	return s.SetState(kid, epoch, EncryptionRevoked)
 }
 
-// RevokeKID immediately revokes every epoch for a kid.
+// RevokeKID immediately revokes every epoch for a kid and recomputes the
+// preferred epoch so the store can still rotate if the active epoch was
+// revoked.
 func (s *EncryptionStore) RevokeKID(kid string) error {
 	if err := validateKID(kid); err != nil {
 		return err
@@ -292,6 +332,7 @@ func (s *EncryptionStore) RevokeKID(kid string) error {
 	if !found {
 		return ErrNoSuchKey
 	}
+	s.recomputePreferredLocked(kid)
 	return nil
 }
 
@@ -356,6 +397,36 @@ func randomKey32() ([32]byte, error) {
 		return [32]byte{}, err
 	}
 	return key, nil
+}
+
+// recomputePreferredLocked points the preferred epoch for kid at the highest
+// active epoch, or clears it when no active epoch remains.  It must be called
+// with the write lock held.
+func (s *EncryptionStore) recomputePreferredLocked(kid string) {
+	best := uint64(0)
+	for id, e := range s.entries {
+		if id.kid != kid {
+			continue
+		}
+		if e.State == EncryptionActive && id.epoch > best {
+			best = id.epoch
+		}
+	}
+	if best == 0 {
+		delete(s.preferred, kid)
+		return
+	}
+	s.preferred[kid] = best
+}
+
+// allZeroKey reports whether every byte of the key is zero.
+func allZeroKey(k [32]byte) bool {
+	for _, b := range k {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func validateKID(kid string) error {

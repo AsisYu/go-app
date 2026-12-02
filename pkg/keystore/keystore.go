@@ -17,6 +17,7 @@ var (
 	ErrNoActiveKey = errors.New("keystore: no active key")
 	ErrKeyExists   = errors.New("keystore: key already exists")
 	ErrInvalidKey  = errors.New("keystore: invalid key material")
+	ErrNotYetValid = errors.New("keystore: key not yet valid")
 )
 
 // EncryptionState is the lifecycle state of an encryption epoch key.

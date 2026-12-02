@@ -146,7 +146,9 @@ func (s *SigningStore) State(kid string) (SigningState, error) {
 }
 
 // Rotate atomically retires the current preferred signing kid and creates a
-// new active kid.  Old signing keys are revoked immediately.
+// new active kid.  Old signing keys are revoked immediately.  When no active
+// kid remains (for example after the preferred kid was revoked), Rotate falls
+// back to generating a fresh kid so the store can always recover.
 func (s *SigningStore) Rotate(newKID string) (*SigningEntry, error) {
 	if err := validateKID(newKID); err != nil {
 		return nil, err
@@ -159,25 +161,36 @@ func (s *SigningStore) Rotate(newKID string) (*SigningEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// Choose the kid to retire.  Keep the operator's SetPreferred choice when it
+	// is still active; only fall back to a deterministic active kid when the
+	// stored pointer is empty or stale (for example after a revoke).
 	oldKID := s.preferred
+	if oldKID != "" {
+		if old, ok := s.entries[oldKID]; !ok || old.State != SigningActive {
+			oldKID = ""
+		}
+	}
 	if oldKID == "" {
-		return nil, ErrNoActiveKey
+		oldKID = s.pickActiveLocked()
 	}
-	old, ok := s.entries[oldKID]
-	if !ok || old.State != SigningActive {
-		return nil, ErrNoActiveKey
-	}
-	if oldKID == newKID {
+
+	if oldKID != "" && oldKID == newKID {
 		return nil, fmt.Errorf("%w: new kid equals current kid", ErrInvalidKey)
 	}
 	if _, exists := s.entries[newKID]; exists {
 		return nil, fmt.Errorf("%w: %s", ErrKeyExists, newKID)
 	}
 
-	old.State = SigningRevoked
-	if old.RevokedAt.IsZero() {
-		old.RevokedAt = time.Now()
+	note := ""
+	if oldKID != "" {
+		old := s.entries[oldKID]
+		old.State = SigningRevoked
+		if old.RevokedAt.IsZero() {
+			old.RevokedAt = time.Now()
+		}
+		note = fmt.Sprintf("revoked old kid %s", oldKID)
 	}
+
 	next := &SigningEntry{
 		KID:       newKID,
 		Key:       append([]byte(nil), priv...),
@@ -188,12 +201,14 @@ func (s *SigningStore) Rotate(newKID string) (*SigningEntry, error) {
 	s.preferred = newKID
 
 	if s.audit != nil {
-		s.audit.Record(AuditEvent{Kind: AuditRotate, KID: newKID, Note: fmt.Sprintf("revoked old kid %s", oldKID)})
+		s.audit.Record(AuditEvent{Kind: AuditRotate, KID: newKID, Note: note})
 	}
 	return cloneSigningEntry(next), nil
 }
 
-// SetState changes the lifecycle state of a signing kid.
+// SetState changes the lifecycle state of a signing kid.  After the change the
+// preferred kid is recomputed so a revoked preferred kid cannot leave Active
+// and Rotate without a key to seal with.
 func (s *SigningStore) SetState(kid string, st SigningState) error {
 	if err := validateKID(kid); err != nil {
 		return err
@@ -210,9 +225,17 @@ func (s *SigningStore) SetState(kid string, st SigningState) error {
 		return ErrNoSuchKey
 	}
 	e.State = st
-	if st == SigningRevoked && e.RevokedAt.IsZero() {
-		e.RevokedAt = time.Now()
+	switch st {
+	case SigningRevoked:
+		if e.RevokedAt.IsZero() {
+			e.RevokedAt = time.Now()
+		}
+	case SigningActive:
+		// A reactivated kid is no longer revoked, so its revoked timestamp
+		// must not linger in List output.
+		e.RevokedAt = time.Time{}
 	}
+	s.recomputePreferredLocked()
 	if s.audit != nil && st == SigningRevoked {
 		s.audit.Record(AuditEvent{Kind: AuditRevoke, KID: kid})
 	}
@@ -222,6 +245,50 @@ func (s *SigningStore) SetState(kid string, st SigningState) error {
 // Revoke immediately revokes a signing kid.
 func (s *SigningStore) Revoke(kid string) error {
 	return s.SetState(kid, SigningRevoked)
+}
+
+// SetPreferred marks an active signing kid as the one Active and Rotate use.
+// It is the operator recovery path after an unexpected revoke or manual state
+// change has left the store without a usable preferred kid.
+func (s *SigningStore) SetPreferred(kid string) error {
+	if err := validateKID(kid); err != nil {
+		return err
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	e, ok := s.entries[kid]
+	if !ok {
+		return ErrNoSuchKey
+	}
+	if e.State != SigningActive {
+		return ErrRevoked
+	}
+	s.preferred = kid
+	return nil
+}
+
+// pickActiveLocked returns the lexicographically smallest active kid, or ""
+// when no active kid remains.  It must be called with the write lock held.
+func (s *SigningStore) pickActiveLocked() string {
+	best := ""
+	for kid, e := range s.entries {
+		if e.State != SigningActive {
+			continue
+		}
+		if best == "" || kid < best {
+			best = kid
+		}
+	}
+	return best
+}
+
+// recomputePreferredLocked points preferred at the lexicographically smallest
+// active kid, or clears it when no active kid remains.  It must be called with
+// the write lock held.
+func (s *SigningStore) recomputePreferredLocked() {
+	s.preferred = s.pickActiveLocked()
 }
 
 // SigningInfo is safe, key-free metadata for a signing key.
@@ -240,15 +307,23 @@ func (s *SigningStore) List() []SigningInfo {
 
 	out := make([]SigningInfo, 0, len(s.entries))
 	for _, e := range s.entries {
-		out = append(out, SigningInfo{
-			KID:       e.KID,
-			State:     e.State.String(),
-			CreatedAt: e.CreatedAt.UTC().Format(time.RFC3339),
-			Note:      e.Note,
-		})
+		out = append(out, signingInfoFromEntry(e))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].KID < out[j].KID })
 	return out
+}
+
+func signingInfoFromEntry(e *SigningEntry) SigningInfo {
+	i := SigningInfo{
+		KID:       e.KID,
+		State:     e.State.String(),
+		CreatedAt: e.CreatedAt.UTC().Format(time.RFC3339),
+		Note:      e.Note,
+	}
+	if !e.RevokedAt.IsZero() {
+		i.RevokedAt = e.RevokedAt.UTC().Format(time.RFC3339)
+	}
+	return i
 }
 
 func cloneSigningEntry(e *SigningEntry) *SigningEntry {

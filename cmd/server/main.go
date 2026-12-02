@@ -366,9 +366,13 @@ var _ = ed25519.PublicKeySize
 // ────────────────────────────────────────────────────────────────
 
 // programStore 保存本次会话应下发的密文（真实实现应存数据库）。
+// KeyKID/KeyEpoch 把密文绑定到它加密时使用的那个 epoch，轮换之后仍能按
+// 信封声明的 epoch 取到正确的解密密钥，而不是误取当前 active epoch。
 type programStore struct {
 	Cipher   []byte
 	KeyRef   string
+	KeyKID   string
+	KeyEpoch uint64
 	Source   string // 明文字节数，仅用于日志
 	IssuedAt int64
 }
@@ -448,17 +452,21 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 	storedPrograms.Store(sid, &programStore{
 		Cipher:   p.Cipher,
 		KeyRef:   p.KeyRef,
+		KeyKID:   active.KID,
+		KeyEpoch: active.Epoch,
 		Source:   fmt.Sprint(len(programSource)),
 		IssuedAt: time.Now().Unix(),
 	})
 
-	log.Printf("下发程序 %s: 明文 %s 字节 → 密文 %d 字节, keyRef=%s",
-		sid[:12], fmt.Sprint(len(programSource)), len(p.Cipher), p.KeyRef)
+	log.Printf("下发程序 %s: 明文 %s 字节 → 密文 %d 字节, keyRef=%s, epoch=%d",
+		sid[:12], fmt.Sprint(len(programSource)), len(p.Cipher), p.KeyRef, active.Epoch)
 
 	writeJSON(w, 200, map[string]any{
 		"payload":    base64.RawURLEncoding.EncodeToString(p.Cipher),
 		"signature":  base64.RawURLEncoding.EncodeToString(sig),
 		"key_ref":    p.KeyRef,
+		"key_kid":    active.KID,
+		"key_epoch":  active.Epoch,
 		"not_after":  time.Now().Add(10 * time.Minute).Unix(),
 		"session_id": sid,
 	})
@@ -480,33 +488,29 @@ func (s *server) handleProgramKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.mu.RLock()
-	active := s.activeKey
-	s.mu.RUnlock()
-	if active == nil {
-		writeJSON(w, 503, map[string]string{"error": "no active key"})
-		return
-	}
-
 	// 校验 KeyRef 与请求体摘要是否匹配某个已下发程序，
 	// 防止用别人的载荷来换取密钥。
 	want, _ := base64.RawURLEncoding.DecodeString(req.Payload)
-	found := false
+	var matched *programStore
 	storedPrograms.Range(func(k, v any) bool {
 		ps := v.(*programStore)
 		if ps.KeyRef == req.KeyRef && bytes.Equal(ps.Cipher, want) {
-			found = true
+			matched = ps
 			return false
 		}
 		return true
 	})
-	if !found {
+	if matched == nil {
 		writeJSON(w, 403, map[string]string{"error": "payload not issued by this server"})
 		return
 	}
 
+	// 不下发密钥本体：客户端只能拿到 key_kid/key_epoch 标识，真正的解密密钥
+	// 走已签名的 envelope/lease 链路按该 epoch 解析。这样即使轮换之后，这里
+	// 返回的仍然是密文当年加密所用的那个 epoch，而不是当前的 active epoch。
 	writeJSON(w, 200, map[string]any{
-		"key":       base64.RawURLEncoding.EncodeToString(active.Key[:]),
+		"key_kid":   matched.KeyKID,
+		"key_epoch": matched.KeyEpoch,
 		"not_after": time.Now().Add(10 * time.Minute).Unix(),
 	})
 }

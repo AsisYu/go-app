@@ -11,27 +11,6 @@ import (
 	"github.com/AsisYu/go-app/pkg/keystore"
 )
 
-func TestSignKidRoundTrip(t *testing.T) {
-	rootPub, rootPriv, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	kidPub, _, err := ed25519.GenerateKey(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sig, err := SignKid(rootPriv, "signing-1", kidPub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := VerifyKid(rootPub, "signing-1", kidPub, sig); err != nil {
-		t.Fatalf("valid signature must verify, got %v", err)
-	}
-	if err := VerifyKid(rootPub, "signing-2", kidPub, sig); !errors.Is(err, ErrRootSignature) {
-		t.Fatalf("wrong kid must fail, got %v", err)
-	}
-}
-
 func TestSigningTrustPinKidOnly(t *testing.T) {
 	kidPub, _, err := ed25519.GenerateKey(nil)
 	if err != nil {
@@ -59,10 +38,7 @@ func TestSigningTrustRootMode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig, err := SignKid(rootPriv, "signing-1", kidPub)
-	if err != nil {
-		t.Fatal(err)
-	}
+	sig := ed25519.Sign(rootPriv, SigningKidMessage("signing-1", kidPub))
 
 	st := NewSigningTrust()
 	if err := st.AddSignedKid(SignedKid{KID: "signing-1", PublicKey: kidPub, RootSignature: sig}); !errors.Is(err, ErrNoRootOrPin) {
@@ -98,6 +74,40 @@ func TestSigningTrustRejectsEmpty(t *testing.T) {
 	}
 	if _, err := st.VerifyKeys(); !errors.Is(err, ErrNoSigningKeys) {
 		t.Fatalf("root without signed kids must be rejected, got %v", err)
+	}
+}
+
+func TestSigningTrustVerifyKeysDetectsConflict(t *testing.T) {
+	rootPub, rootPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinPub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedPub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(pinPub) == string(signedPub) {
+		t.Fatal("test keys must differ")
+	}
+
+	st := NewSigningTrust()
+	if err := st.PinRoot(rootPub); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PinKid("signing-1", pinPub); err != nil {
+		t.Fatal(err)
+	}
+	sig := ed25519.Sign(rootPriv, SigningKidMessage("signing-1", signedPub))
+	if err := st.AddSignedKid(SignedKid{KID: "signing-1", PublicKey: signedPub, RootSignature: sig}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := st.VerifyKeys(); !errors.Is(err, ErrKidConflict) {
+		t.Fatalf("pin/signed kid conflict must be rejected, got %v", err)
 	}
 }
 
@@ -301,16 +311,6 @@ func TestEncryptionTrustAdapterDrivesVerifyAndOpen(t *testing.T) {
 func TestTrustValidationAndSeams(t *testing.T) {
 	_, rootPriv, _ := ed25519.GenerateKey(nil)
 	kidPub, _, _ := ed25519.GenerateKey(nil)
-
-	if _, err := SignKid([]byte{1}, "kid", kidPub); !errors.Is(err, ErrInvalidKey) {
-		t.Fatalf("short root private key must fail, got %v", err)
-	}
-	if _, err := SignKid(rootPriv, "", kidPub); !errors.Is(err, ErrInvalidKey) {
-		t.Fatalf("empty kid must fail, got %v", err)
-	}
-	if _, err := SignKid(rootPriv, "kid", []byte{1}); !errors.Is(err, ErrInvalidKey) {
-		t.Fatalf("short public key must fail, got %v", err)
-	}
 
 	rootPub := rootPriv.Public().(ed25519.PublicKey)
 	if err := VerifyKid([]byte{1}, "kid", kidPub, nil); !errors.Is(err, ErrInvalidKey) {
