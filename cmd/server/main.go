@@ -26,17 +26,17 @@ import (
 )
 
 type server struct {
-	signer  *lease.Signer
-	keys    *keystore.KeyStore
-	sealer  *envelope.Sealer
-	opener  *envelope.Opener
+	signer *lease.Signer
+	keys   *keystore.EncryptionStore
+	sealer *envelope.Sealer
+	opener *envelope.Opener
 
 	mu       sync.RWMutex
 	sessions map[string]*sessionState
 
 	// activeKey 是当前用于加密下发内容的密钥。
 	// 与 keystore 的活动版本保持同步。
-	activeKey *keystore.Entry
+	activeKey *keystore.EncryptionEntry
 
 	// bindings 模拟服务端业务状态：凭据哈希 -> 已绑定的服务器。
 	// 真实系统里这是数据库查询，这里用内存表 + 预置数据演示。
@@ -44,21 +44,21 @@ type server struct {
 }
 
 type sessionState struct {
-	SID       string
-	Pair      *session.Pair
-	SessionKey []byte   // 会话密钥：用于加密向该客户端下发的数据
-	Caps      map[string]bool
-	BuildID   string
-	ExpiresAt time.Time
+	SID        string
+	Pair       *session.Pair
+	SessionKey []byte // 会话密钥：用于加密向该客户端下发的数据
+	Caps       map[string]bool
+	BuildID    string
+	ExpiresAt  time.Time
 }
 
 type issueReq struct {
-	Subject     string `json:"subject"`
-	DeviceID    string `json:"device_id"`
-	BindServer  string `json:"bind_server"`
-	BuildID     string `json:"build_id"`
-	ClientVer   string `json:"client_version"`
-	ClientPub   string `json:"client_pub"` // base64url, 客户端临时 X25519 公钥
+	Subject      string   `json:"subject"`
+	DeviceID     string   `json:"device_id"`
+	BindServer   string   `json:"bind_server"`
+	BuildID      string   `json:"build_id"`
+	ClientVer    string   `json:"client_version"`
+	ClientPub    string   `json:"client_pub"` // base64url, 客户端临时 X25519 公钥
 	Capabilities []string `json:"capabilities"`
 }
 
@@ -69,6 +69,8 @@ type issueResp struct {
 	// 客户端用 ECDH(自身私钥, server_pub) 派生出的密钥解密后续响应。
 	// 该密钥不出现在响应里——服务端与客户端各自算出。
 }
+
+const encryptionKID = "demo-encryption"
 
 func main() {
 	addr := flag.String("addr", ":8443", "listen address")
@@ -83,32 +85,32 @@ func main() {
 		log.Fatal(err)
 	}
 
-	ks := keystore.New()
+	ks := keystore.NewEncryptionStore()
 	now := time.Now()
-	if _, err := ks.Generate(1, now, 0); err != nil {
+	if _, err := ks.Generate(encryptionKID, 1, now, 0); err != nil {
 		log.Fatal(err)
 	}
 
-	active, err := ks.Active(now)
+	active, err := ks.Active(encryptionKID, now)
 	if err != nil {
 		log.Fatal(err)
 	}
-	sealer, err := envelope.NewSealer(active.Key)
+	sealer, err := envelope.NewSealer(active.Key[:])
 	if err != nil {
 		log.Fatal(err)
 	}
-	opener, err := envelope.NewOpener(active.Key)
+	opener, err := envelope.NewOpener(active.Key[:])
 	if err != nil {
 		log.Fatal(err)
 	}
 
 	s := &server{
 		activeKey: active,
-		signer:   signer,
-		keys:     ks,
-		sealer:   sealer,
-		opener:   opener,
-		sessions: make(map[string]*sessionState),
+		signer:    signer,
+		keys:      ks,
+		sealer:    sealer,
+		opener:    opener,
+		sessions:  make(map[string]*sessionState),
 		bindings: map[string]string{
 			// demo 凭据 -> 已绑定到 server-a。请求别的服务器必须被拒绝。
 			lease.SubjectHash("demo-card-key"): "server-a",
@@ -141,17 +143,17 @@ func (s *server) handleKeys(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleRotate(w http.ResponseWriter, r *http.Request) {
 	// 生产环境必须鉴权：这是高权限操作
 	now := time.Now()
-	e, err := s.keys.Rotate(now, 0)
+	e, err := s.keys.Rotate(encryptionKID, now, 0)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	sealer, err := envelope.NewSealer(e.Key)
+	sealer, err := envelope.NewSealer(e.Key[:])
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	opener, err := envelope.NewOpener(e.Key)
+	opener, err := envelope.NewOpener(e.Key[:])
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -159,7 +161,7 @@ func (s *server) handleRotate(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.sealer, s.opener, s.activeKey = sealer, opener, e
 	s.mu.Unlock()
-	writeJSON(w, 200, map[string]any{"rotated_to": e.Version})
+	writeJSON(w, 200, map[string]any{"rotated_to": e.Epoch})
 }
 
 func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
@@ -184,7 +186,7 @@ func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
-	active, err := s.keys.Active(now)
+	active, err := s.keys.Active(encryptionKID, now)
 	if err != nil {
 		writeJSON(w, 503, map[string]string{"error": "no active key"})
 		return
@@ -216,12 +218,12 @@ func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
 	}
 
 	g := lease.Grant{
-		BuildID:      req.BuildID,
+		BuildID:       req.BuildID,
 		ClientVersion: req.ClientVer,
-		Subject:      lease.SubjectHash(req.Subject),
-		DeviceID:     req.DeviceID,
-		BindServer:   boundServer,
-		KeyVersion:   active.Version,
+		Subject:       lease.SubjectHash(req.Subject),
+		DeviceID:      req.DeviceID,
+		BindServer:    boundServer,
+		KeyVersion:    int(active.Epoch),
 		// 把服务端临时公钥编码进租约，客户端验签后即可使用
 		EphemeralPub: base64.RawURLEncoding.EncodeToString(srvPair.Public[:]),
 		Capabilities: req.Capabilities,
@@ -259,10 +261,11 @@ func (s *server) handleIssue(w http.ResponseWriter, r *http.Request) {
 // handleBundle 是真正的"服务端下发"：按会话密钥加密业务载荷。
 //
 // 流程与客户端严格对称：
-//   POST /bundle {session_id, nonce}
-//   → 服务端查会话，按授权能力过滤载荷
-//   → 用会话密钥 + 新盐 + 新 nonce 加密
-//   → 回 {envelope: base64}
+//
+//	POST /bundle {session_id, nonce}
+//	→ 服务端查会话，按授权能力过滤载荷
+//	→ 用会话密钥 + 新盐 + 新 nonce 加密
+//	→ 回 {envelope: base64}
 //
 // 盐与 nonce 由服务端生成并放进信封头部，客户端无需预先知道。
 func (s *server) handleBundle(w http.ResponseWriter, r *http.Request) {
@@ -364,10 +367,10 @@ var _ = ed25519.PublicKeySize
 
 // programStore 保存本次会话应下发的密文（真实实现应存数据库）。
 type programStore struct {
-	Cipher    []byte
-	KeyRef    string
-	Source    string // 明文字节数，仅用于日志
-	IssuedAt  int64
+	Cipher   []byte
+	KeyRef   string
+	Source   string // 明文字节数，仅用于日志
+	IssuedAt int64
 }
 
 var storedPrograms sync.Map // sessionID -> *programStore
@@ -432,7 +435,7 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 
 	// 每次下发都用新的 salt/nonce，同一脚本两次下发密文不同
 	enc := protoa.New()
-	p, err := enc.PackWith(active.Key, []byte(programSource), "program/main", nil)
+	p, err := enc.PackWith(active.Key[:], []byte(programSource), "program/main", nil)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
@@ -467,8 +470,8 @@ func (s *server) handleProgramKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		KeyRef  string `json:"key_ref"`
-		Payload string `json:"payload"`
+		KeyRef   string `json:"key_ref"`
+		Payload  string `json:"payload"`
 		DeviceID string `json:"device_id"`
 		BuildID  string `json:"build_id"`
 	}
@@ -503,7 +506,7 @@ func (s *server) handleProgramKey(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, 200, map[string]any{
-		"key":      base64.RawURLEncoding.EncodeToString(active.Key),
+		"key":       base64.RawURLEncoding.EncodeToString(active.Key[:]),
 		"not_after": time.Now().Add(10 * time.Minute).Unix(),
 	})
 }
