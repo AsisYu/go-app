@@ -458,7 +458,8 @@ func (v *Verifier) VerifyAndOpen(ctx context.Context, blob []byte) (VerifiedPayl
 	}
 
 	// PAYLOAD_VALIDATE succeeded: make the reservation permanent.  If commit
-	// fails, the reservation stays pending and its TTL will release it.
+	// fails, roll the reservation back so the nonce is not left consumed by a
+	// half-failed verify.
 	if err := v.tb.Replay.Commit(ctx, res); err != nil {
 		_ = v.tb.Replay.Rollback(ctx, res)
 		return zero, fmt.Errorf("%w: commit: %v", ErrReplay, err)

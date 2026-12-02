@@ -58,15 +58,16 @@ func TestOpenRejectsMalformedRecords(t *testing.T) {
 	goodNonce := nonceKey(testID(), []byte("n"))
 
 	cases := map[string][]byte{
-		"unknown type":         frame(0x7F, nil),
-		"short reserve token":  frame(recReserve, []byte{1, 2}),
-		"short identity":       frame(recReserve, append(tok, 0, 0, 0, 99)),
-		"short nonce":          frame(recReserve, append(append(tok, appendLenPrefixed(nil, goodID)...), 0, 0, 0, 99)),
-		"bad reserve payload":  frame(recReserve, append(append(tok, appendLenPrefixed(nil, goodID)...), append(appendLenPrefixed(nil, goodNonce), 1, 2)...)),
-		"short commit token":   frame(recCommit, []byte{1, 2}),
-		"short rollback token": frame(recRollback, []byte{1, 2}),
-		"short commit-direct":  frame(recCommitDirect, []byte{1, 2}),
-		"bad commit-direct":    frame(recCommitDirect, append(appendLenPrefixed(nil, goodID), 1)),
+		"unknown type":          frame(0x7F, nil),
+		"short reserve token":   frame(recReserve, []byte{1, 2}),
+		"short identity":        frame(recReserve, append(tok, 0, 0, 0, 99)),
+		"short nonce":           frame(recReserve, append(append(tok, appendLenPrefixed(nil, goodID)...), 0, 0, 0, 99)),
+		"bad reserve payload":   frame(recReserve, append(append(tok, appendLenPrefixed(nil, goodID)...), append(appendLenPrefixed(nil, goodNonce), 1, 2)...)),
+		"short commit identity": frame(recCommit, []byte{1, 2}),
+		"bad commit payload":    frame(recCommit, append(append(appendLenPrefixed(nil, goodID), appendLenPrefixed(nil, goodNonce)...), 1, 2)),
+		"short rollback token":  frame(recRollback, []byte{1, 2}),
+		"short commit-direct":   frame(recCommitDirect, []byte{1, 2}),
+		"bad commit-direct":     frame(recCommitDirect, append(appendLenPrefixed(nil, goodID), 1)),
 	}
 
 	for name, rec := range cases {

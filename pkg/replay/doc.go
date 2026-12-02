@@ -12,14 +12,21 @@
 // # Crash recovery and TTL
 //
 // Reserve appends a pending reservation and fsyncs it before returning.
-// Commit and Rollback append their own records.  A process crash leaves one
-// of three recoverable cases:
+// Commit and Rollback append their own records.  A commit record is
+// self-contained (it carries identity, nonce and sequence, not a reserve
+// token), so a committed envelope stays consumed even when its matching
+// reserve record has since expired.  A process crash leaves one of three
+// recoverable cases:
 //
 //   - crash before Reserve: no record, nothing is consumed;
 //   - crash after Reserve, before Commit: the pending record is replayed on
 //     the next Open and released once its TTL elapses;
 //   - crash after Commit: the committed record is replayed and the nonce and
 //     sequence high-water remain permanently consumed.
+//
+// Expiring a reservation releases it in memory only; its reserve record stays
+// in the log and is dropped either by replay's TTL check or by compaction, so
+// no explicit expire record is appended on the Reserve path.
 //
 // Partial writes at the tail of the log are ignored; a corrupt record in the
 // middle fails Open with ErrCorrupt (fail closed).

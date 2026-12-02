@@ -6,6 +6,7 @@ import (
 	"hash/crc32"
 	"io"
 	"os"
+	"path/filepath"
 	"time"
 )
 
@@ -42,8 +43,16 @@ func reserveRecord(token, ik, nk []byte, seq uint64, expires time.Time) []byte {
 	return frame(recReserve, payload)
 }
 
-func commitRecord(token []byte) []byte {
-	return frame(recCommit, append([]byte(nil), token...))
+// commitRecord serializes a COMMIT record.  It is self-contained: it carries
+// the identity, nonce and sequence rather than a reserve token, so replay can
+// restore the committed state even when the matching reserve record has since
+// expired.
+func commitRecord(ik, nk []byte, seq uint64) []byte {
+	payload := make([]byte, 0, len(ik)+len(nk)+8+8)
+	payload = appendLenPrefixed(payload, ik)
+	payload = appendLenPrefixed(payload, nk)
+	payload = binary.BigEndian.AppendUint64(payload, seq)
+	return frame(recCommit, payload)
 }
 
 func rollbackRecord(token []byte) []byte {
@@ -75,8 +84,8 @@ func (s *Store) appendReserve(ik, nk []byte, seq uint64, expires time.Time, toke
 	return s.appendRaw(reserveRecord(token, ik, nk, seq, expires))
 }
 
-func (s *Store) appendCommit(token []byte) error {
-	return s.appendRaw(commitRecord(token))
+func (s *Store) appendCommit(ik, nk []byte, seq uint64) error {
+	return s.appendRaw(commitRecord(ik, nk, seq))
 }
 
 func (s *Store) appendRollback(token []byte) error {
@@ -175,16 +184,20 @@ func (s *Store) applyRecord(typ byte, payload []byte, nowNanos int64) error {
 		s.pending[string(token)] = pendingEntry{idKey: ik, nonceKey: nk, seq: seq, expires: expires}
 		return nil
 	case recCommit:
-		token, _, err := take(payload, 16)
+		ik, rest, err := takeLP(payload)
 		if err != nil {
-			return fmt.Errorf("%w: short commit token", ErrCorrupt)
+			return fmt.Errorf("%w: short identity", ErrCorrupt)
 		}
-		p, ok := s.pending[string(token)]
-		if !ok {
-			// The reservation expired before commit: ignore.
-			return nil
+		nk, rest, err := takeLP(rest)
+		if err != nil {
+			return fmt.Errorf("%w: short nonce", ErrCorrupt)
 		}
-		s.applyCommit(string(token), p)
+		if len(rest) != 8 {
+			return fmt.Errorf("%w: bad commit payload", ErrCorrupt)
+		}
+		seq := binary.BigEndian.Uint64(rest)
+		s.deletePendingByNonceLocked(nk)
+		s.applyCommitted(ik, nk, seq)
 		return nil
 	case recRollback:
 		token, _, err := take(payload, 16)
@@ -206,10 +219,7 @@ func (s *Store) applyRecord(typ byte, payload []byte, nowNanos int64) error {
 			return fmt.Errorf("%w: bad commit-direct payload", ErrCorrupt)
 		}
 		seq := binary.BigEndian.Uint64(rest)
-		s.committed[string(nk)] = committedEntry{idKey: ik, nonceKey: nk, seq: seq}
-		if cur, ok := s.seq[string(ik)]; !ok || seq > cur {
-			s.seq[string(ik)] = seq
-		}
+		s.applyCommitted(ik, nk, seq)
 		return nil
 	default:
 		return fmt.Errorf("%w: unknown record type %d", ErrCorrupt, typ)
@@ -303,22 +313,10 @@ func (s *Store) compactIfNeeded(threshold int64) error {
 }
 
 func syncDir(path string) error {
-	d, err := os.Open(filepathDir(path))
+	d, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
 	defer d.Close()
 	return d.Sync()
-}
-
-func filepathDir(path string) string {
-	for i := len(path) - 1; i >= 0; i-- {
-		if path[i] == '/' {
-			if i == 0 {
-				return "/"
-			}
-			return path[:i]
-		}
-	}
-	return "."
 }

@@ -175,9 +175,10 @@ func (s *Store) WithPendingTTL(ttl time.Duration) *Store {
 
 // Reserve atomically reserves (identity, nonce, seq).  The reservation is
 // durable before it returns.  Duplicate nonce returns envelopev2.ErrReplay;
-// seq <= high-water returns envelopev2.ErrSeq.
-func (s *Store) Reserve(ctx context.Context, id envelopev2.ReplayIdentity, nonce []byte, seq uint64) (envelopev2.ReplayReservation, error) {
-	_ = ctx
+// seq <= high-water returns envelopev2.ErrSeq.  The context is accepted for
+// ReplayStore conformance; the operation is synchronous and atomic and is not
+// cancellable mid-flight.
+func (s *Store) Reserve(_ context.Context, id envelopev2.ReplayIdentity, nonce []byte, seq uint64) (envelopev2.ReplayReservation, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -222,9 +223,9 @@ func (s *Store) Reserve(ctx context.Context, id envelopev2.ReplayIdentity, nonce
 	return envelopev2.ReplayReservation{Token: token}, nil
 }
 
-// Commit makes a pending reservation permanent.
-func (s *Store) Commit(ctx context.Context, r envelopev2.ReplayReservation) error {
-	_ = ctx
+// Commit makes a pending reservation permanent.  The context is accepted for
+// ReplayStore conformance; the operation is synchronous and not cancellable.
+func (s *Store) Commit(_ context.Context, r envelopev2.ReplayReservation) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -234,7 +235,7 @@ func (s *Store) Commit(ctx context.Context, r envelopev2.ReplayReservation) erro
 	if !ok {
 		return ErrUnknownReservation
 	}
-	if err := s.appendCommit(r.Token); err != nil {
+	if err := s.appendCommit(p.idKey, p.nonceKey, p.seq); err != nil {
 		return err
 	}
 	s.applyCommit(string(r.Token), p)
@@ -245,16 +246,23 @@ func (s *Store) Commit(ctx context.Context, r envelopev2.ReplayReservation) erro
 // must hold s.mu.
 func (s *Store) applyCommit(token string, p pendingEntry) {
 	delete(s.pending, token)
-	s.committed[string(p.nonceKey)] = committedEntry{idKey: p.idKey, nonceKey: p.nonceKey, seq: p.seq}
-	if cur, ok := s.seq[string(p.idKey)]; !ok || p.seq > cur {
-		s.seq[string(p.idKey)] = p.seq
+	s.applyCommitted(p.idKey, p.nonceKey, p.seq)
+}
+
+// applyCommitted records an (identity, nonce, seq) as permanently consumed and
+// raises the identity's sequence high-water.  Caller must hold s.mu.
+func (s *Store) applyCommitted(ik, nk []byte, seq uint64) {
+	s.committed[string(nk)] = committedEntry{idKey: ik, nonceKey: nk, seq: seq}
+	if cur, ok := s.seq[string(ik)]; !ok || seq > cur {
+		s.seq[string(ik)] = seq
 	}
 }
 
 // Rollback releases a pending reservation.  It is idempotent: rolling back an
-// already-rolled-back or expired reservation is not an error.
-func (s *Store) Rollback(ctx context.Context, r envelopev2.ReplayReservation) error {
-	_ = ctx
+// already-rolled-back or expired reservation is not an error.  The context is
+// accepted for ReplayStore conformance; the operation is synchronous and not
+// cancellable.
+func (s *Store) Rollback(_ context.Context, r envelopev2.ReplayReservation) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -272,6 +280,12 @@ func (s *Store) Rollback(ctx context.Context, r envelopev2.ReplayReservation) er
 
 // expireLocked drops pending reservations whose TTL has elapsed.  Caller must
 // hold s.mu.
+//
+// It releases only the in-memory reservation; the recReserve record stays in
+// the log.  That orphan is self-healing and not a correctness risk: replay
+// drops a reserve whose expires has already passed, and compaction omits
+// expired reservations entirely, so no rollback record is appended on the hot
+// Reserve path.
 func (s *Store) expireLocked() {
 	if len(s.pending) == 0 {
 		return
@@ -279,6 +293,18 @@ func (s *Store) expireLocked() {
 	now := s.clock()
 	for tok, p := range s.pending {
 		if !p.expires.After(now) {
+			delete(s.pending, tok)
+		}
+	}
+}
+
+// deletePendingByNonceLocked removes any live pending reservation for a nonce
+// once that nonce has been committed.  Commit records are self-contained
+// (they carry the nonce, not the reserve token), so replay matches the
+// reservation by nonce key rather than token.  Caller must hold s.mu.
+func (s *Store) deletePendingByNonceLocked(nk []byte) {
+	for tok, p := range s.pending {
+		if string(p.nonceKey) == string(nk) {
 			delete(s.pending, tok)
 		}
 	}

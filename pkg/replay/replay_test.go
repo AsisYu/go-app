@@ -268,6 +268,47 @@ func TestConcurrentSameEnvelopeOnce(t *testing.T) {
 	}
 }
 
+func TestConcurrentSameEnvelopeOnceOpen(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "replay.log")
+	s, err := Open(path, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	nonce := []byte("same-nonce")
+	const n = 64
+	var wg sync.WaitGroup
+	results := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := s.Reserve(context.Background(), testID(), nonce, 10)
+			results <- err
+		}()
+	}
+	wg.Wait()
+	close(results)
+
+	ok := 0
+	replay := 0
+	for err := range results {
+		switch {
+		case err == nil:
+			ok++
+		case errors.Is(err, envelopev2.ErrReplay):
+			replay++
+		default:
+			t.Fatalf("unexpected error: %v", err)
+		}
+	}
+	if ok != 1 || replay != n-1 {
+		t.Fatalf("got ok=%d replay=%d, want 1/%d", ok, replay, n-1)
+	}
+}
+
 func TestConcurrentSeqMonotonic(t *testing.T) {
 	s := NewMemory()
 	const n = 32
@@ -336,6 +377,45 @@ func TestDurableRestartRejectsSameEnvelope(t *testing.T) {
 	}
 	if _, err := s2.Reserve(context.Background(), testID(), []byte("m"), 4); !errors.Is(err, envelopev2.ErrSeq) {
 		t.Fatalf("restart lower seq: got %v, want ErrSeq", err)
+	}
+}
+
+func TestCommittedNonceSurvivesRestartPastTTL(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "replay.log")
+	now := time.Unix(1000, 0)
+	ttl := time.Minute
+
+	s, err := Open(path, Options{Clock: func() time.Time { return now }, PendingTTL: ttl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.Reserve(context.Background(), testID(), []byte("n"), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Restart after the reservation's TTL has elapsed.  The commit is durable
+	// and self-contained, so the nonce and sequence high-water must survive
+	// even though its original reserve record is now expired.
+	now = now.Add(2 * ttl)
+	s2, err := Open(path, Options{Clock: func() time.Time { return now }, PendingTTL: ttl})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+
+	if _, err := s2.Reserve(context.Background(), testID(), []byte("n"), 5); !errors.Is(err, envelopev2.ErrReplay) {
+		t.Fatalf("committed nonce after TTL: got %v, want ErrReplay", err)
+	}
+	if _, err := s2.Reserve(context.Background(), testID(), []byte("m"), 4); !errors.Is(err, envelopev2.ErrSeq) {
+		t.Fatalf("seq high-water after TTL: got %v, want ErrSeq", err)
 	}
 }
 
