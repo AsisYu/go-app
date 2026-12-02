@@ -21,12 +21,32 @@ jobs:
           go-version: '1.23'
           cache: true
 
-      # The gate script is policy.  A pull request must never be able to weaken
-      # it, so CI always runs the copy from main rather than the copy checked
-      # out from the PR head.
-      - name: Use base branch gate script
+      # The gate script is policy: a pull request must never be able to weaken
+      # it, so CI runs the copy from main once main carries it.  Until this PR
+      # (the one that introduces the script) merges, main has no copy; fall back
+      # to the PR's copy pinned by SHA256.  Remove the bootstrap branch after
+      # merge.
+      - name: Select gate script
+        shell: bash
         run: |
-          git show origin/main:scripts/envelope_v2_gate.sh > scripts/envelope_v2_gate.sh
+          if git rev-parse --verify --quiet origin/main:scripts/envelope_v2_gate.sh >/dev/null 2>&1; then
+            if ! git show origin/main:scripts/envelope_v2_gate.sh > scripts/envelope_v2_gate.sh; then
+              echo "::error::failed to read scripts/envelope_v2_gate.sh from origin/main" >&2
+              exit 1
+            fi
+            echo "gate: using scripts/envelope_v2_gate.sh from origin/main"
+          else
+            # BOOTSTRAP: origin/main does not carry the gate script yet (this PR
+            # adds it).  Trust the PR copy only if it matches the pinned SHA256.
+            # Remove this branch once the script has been merged to main.
+            expected='8e91a6439c87fb0bed84f789f9b62a3baf28c4c993160c2bb0a54940f8b0a219'
+            actual="$(sha256sum scripts/envelope_v2_gate.sh | cut -d' ' -f1)"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "::error::gate script SHA256 mismatch: expected ${expected}, got ${actual}" >&2
+              exit 1
+            fi
+            echo "gate: bootstrap — PR gate script matches pinned SHA256"
+          fi
           chmod +x scripts/envelope_v2_gate.sh
 
       - name: Run Envelope v2 test and coverage gate
