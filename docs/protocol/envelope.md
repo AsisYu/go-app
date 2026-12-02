@@ -1,5 +1,7 @@
 # NJS2 信封规范（脚本加密格式）
 
+> **历史资料，非现行格式。** 本文记录的是对第三方客户端 NJS2 信封的逆向还原结果；现行实现已改为独立的 [Envelope v2](envelope-v2.md)（magic `EV2\0`，与 NJS2 不兼容）。
+
 > 从 `ScriptLoader/script_crypto.pyc` 的字节码常量表逐字还原。
 > 算法实现已通过自加自解往返验证。
 
