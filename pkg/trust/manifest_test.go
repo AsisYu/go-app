@@ -3,8 +3,12 @@ package trust
 import (
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -155,5 +159,129 @@ func TestManifestStatePersistsRevocationWithoutSigningKeys(t *testing.T) {
 	restarted := NewManifestState(path)
 	if _, err := restarted.Accept(rootPub, active, now); !errors.Is(err, ErrManifestRollback) {
 		t.Fatalf("pre-revocation manifest after restart: got %v, want ErrManifestRollback", err)
+	}
+}
+
+func TestManifestStateConcurrentWritersNeverRegressGeneration(t *testing.T) {
+	rootPub, rootPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kidPub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1_800_000_000, 0)
+	manifest := func(generation uint64) SigningManifest {
+		m := SigningManifest{
+			Version:    SigningManifestVersion,
+			Generation: generation,
+			IssuedAt:   now.Unix(),
+			NotAfter:   now.Add(5 * time.Minute).Unix(),
+			Kids: []SigningManifestKid{{
+				KID:       "signing-1",
+				PublicKey: base64.RawURLEncoding.EncodeToString(kidPub),
+			}},
+		}
+		m.Signature = base64.RawURLEncoding.EncodeToString(ed25519.Sign(rootPriv, SigningManifestMessage(m)))
+		return m
+	}
+
+	const highest = 512
+	const rounds = 8
+	manifests := make([]SigningManifest, highest+1)
+	for generation := uint64(1); generation <= highest; generation++ {
+		manifests[generation] = manifest(generation)
+	}
+
+	runRound := func() error {
+		path := filepath.Join(t.TempDir(), "manifest-state.json")
+		if _, err := NewManifestState(path).Accept(rootPub, manifests[1], now); err != nil {
+			return err
+		}
+
+		start := make(chan struct{})
+		errs := make(chan error, highest)
+		var wg sync.WaitGroup
+		for generation := uint64(2); generation <= highest; generation++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, err := NewManifestState(path).Accept(rootPub, manifests[generation], now)
+				if err != nil && !errors.Is(err, ErrManifestRollback) {
+					errs <- err
+				}
+			}()
+		}
+
+		readGeneration := func() (uint64, error) {
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return 0, err
+			}
+			var state manifestStateFile
+			if err := json.Unmarshal(raw, &state); err != nil {
+				return 0, err
+			}
+			return state.Generation, nil
+		}
+
+		done := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		close(start)
+
+		var observed uint64 = 1
+		var regressedFrom, regressedTo uint64
+	observe:
+		for {
+			select {
+			case <-done:
+				break observe
+			default:
+				generation, err := readGeneration()
+				if err != nil {
+					wg.Wait()
+					return err
+				}
+				if generation < observed {
+					regressedFrom, regressedTo = observed, generation
+					break observe
+				}
+				if generation > observed {
+					observed = generation
+				}
+				if generation > highest {
+					wg.Wait()
+					return fmt.Errorf("generation %d exceeds tested maximum %d", generation, highest)
+				}
+			}
+		}
+
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			return err
+		}
+		if regressedTo != 0 {
+			return fmt.Errorf("observed generation regressed from %d to %d", regressedFrom, regressedTo)
+		}
+		final, err := readGeneration()
+		if err != nil {
+			return err
+		}
+		if final != highest {
+			return fmt.Errorf("final generation = %d, want %d", final, highest)
+		}
+		return nil
+	}
+
+	for round := 1; round <= rounds; round++ {
+		if err := runRound(); err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
 	}
 }

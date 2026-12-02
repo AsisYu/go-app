@@ -37,9 +37,15 @@ type server struct {
 	keys    *keystore.EncryptionStore
 	signing *keystore.SigningStore
 
-	// manifestGeneration is advanced under mu whenever /signing/keys emits a new
-	// root-signed manifest. Using wall-clock nanoseconds when the counter is
-	// empty keeps a fresh process from regressing a persisted client generation.
+	// signingManifestMu serializes signing-key mutations with signed manifest
+	// generation and response emission. A revoke cannot return while an older
+	// manifest containing that kid is still being emitted.
+	signingManifestMu sync.Mutex
+
+	// manifestGeneration is advanced under signingManifestMu whenever
+	// /signing/keys emits a new root-signed manifest. Using wall-clock
+	// nanoseconds when the counter is empty keeps a fresh process from
+	// regressing a persisted client generation.
 	manifestGeneration uint64
 
 	// rootPriv/rootPub 是 demo 的离线信任根，用于签名包含当前 active kid
@@ -194,6 +200,9 @@ func (s *server) handleKeys(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleSigningKeys(w http.ResponseWriter, r *http.Request) {
 	// 返回一份由离线 root 整体签名的 manifest。generation 单调递增，并带
 	// 签发/过期时间；客户端持久化最大 generation，拒绝回退和重放。
+	s.signingManifestMu.Lock()
+	defer s.signingManifestMu.Unlock()
+
 	kids := []trust.SigningManifestKid{}
 	for _, info := range s.signing.List() {
 		if info.State != keystore.SigningActive.String() {
@@ -210,13 +219,11 @@ func (s *server) handleSigningKeys(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	now := time.Now()
-	s.mu.Lock()
 	generation := uint64(now.UnixNano())
 	if generation <= s.manifestGeneration {
 		generation = s.manifestGeneration + 1
 	}
 	s.manifestGeneration = generation
-	s.mu.Unlock()
 
 	manifest := trust.SigningManifest{
 		Version:    trust.SigningManifestVersion,
@@ -277,6 +284,8 @@ func (s *server) handleSigningRotate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	newKID := fmt.Sprintf("%s-%d", signingKID, time.Now().UnixNano())
+	s.signingManifestMu.Lock()
+	defer s.signingManifestMu.Unlock()
 	e, err := s.signing.Rotate(newKID)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
@@ -304,6 +313,8 @@ func (s *server) handleSigningRevoke(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "missing kid"})
 		return
 	}
+	s.signingManifestMu.Lock()
+	defer s.signingManifestMu.Unlock()
 	if err := s.signing.Revoke(req.KID); err != nil {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return

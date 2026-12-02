@@ -68,7 +68,7 @@ func TestLeaseTrustIgnoresReplacedPubKey(t *testing.T) {
 		t.Fatalf("trust bootstrap fetched unauthenticated /pubkey %d times", pubkeyHits)
 	}
 
-	now = time.Unix(1_800_000_000, 0)
+	now = time.Now()
 	serverPair, err := session.NewEphemeralPair()
 	if err != nil {
 		t.Fatal(err)

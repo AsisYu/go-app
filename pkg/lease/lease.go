@@ -53,6 +53,7 @@ var (
 	ErrCanonical        = errors.New("lease: non-canonical payload")
 	ErrMissingField     = errors.New("lease: missing required field")
 	ErrSigningKID       = errors.New("lease: signing key id mismatch")
+	ErrSigningKeysStale = errors.New("lease: signing keys expired; refresh signing manifest")
 )
 
 // Grant 是租约的有效载荷。字段顺序即 canonical TLV 编码顺序。
@@ -163,8 +164,9 @@ func (s *Signer) Issue(g Grant, now time.Time) (Signed, error) {
 
 // Verifier 只存在于客户端或任何需要校验的一方。
 type Verifier struct {
-	pub  ed25519.PublicKey
-	keys map[string]ed25519.PublicKey
+	pub                 ed25519.PublicKey
+	keys                map[string]ed25519.PublicKey
+	signingKeysNotAfter int64
 }
 
 // NewVerifier 用服务端分发的公钥构造校验器。
@@ -178,6 +180,21 @@ func NewVerifier(pub ed25519.PublicKey) (*Verifier, error) {
 // NewVerifierWithKeys 用 pinned root 验证后得到的 kid -> 公钥集合构造校验器。
 // 验签时逐个尝试可信 kid；成功后还要求 Grant.SigningKID 与实际验过的 kid 一致。
 func NewVerifierWithKeys(keys map[string]ed25519.PublicKey) (*Verifier, error) {
+	return newVerifierWithKeys(keys, 0)
+}
+
+// NewVerifierWithKeysUntil constructs a verifier whose key set is only valid
+// through manifestNotAfter. Unlike lease expiry, this bound is checked on every
+// verification so a verifier created before manifest expiry cannot keep
+// accepting leases indefinitely.
+func NewVerifierWithKeysUntil(keys map[string]ed25519.PublicKey, manifestNotAfter int64) (*Verifier, error) {
+	if manifestNotAfter <= 0 {
+		return nil, fmt.Errorf("%w: signing manifest not_after", ErrMissingField)
+	}
+	return newVerifierWithKeys(keys, manifestNotAfter)
+}
+
+func newVerifierWithKeys(keys map[string]ed25519.PublicKey, manifestNotAfter int64) (*Verifier, error) {
 	if len(keys) == 0 {
 		return nil, fmt.Errorf("%w: no trusted signing keys", ErrMissingField)
 	}
@@ -194,7 +211,7 @@ func NewVerifierWithKeys(keys map[string]ed25519.PublicKey) (*Verifier, error) {
 		}
 		copied[kid] = append(ed25519.PublicKey(nil), pub...)
 	}
-	return &Verifier{keys: copied}, nil
+	return &Verifier{keys: copied, signingKeysNotAfter: manifestNotAfter}, nil
 }
 
 // NewVerifierB64 从 base64url 公钥构造。
@@ -253,6 +270,9 @@ func (v *Verifier) Verify(s Signed, exp Expect, now time.Time) (Grant, error) {
 		exp.Skew = 30 * time.Second
 	}
 	n := now.Unix()
+	if v.signingKeysNotAfter > 0 && n > v.signingKeysNotAfter {
+		return g, ErrSigningKeysStale
+	}
 	if n > g.NotAfter+int64(exp.Skew.Seconds()) {
 		return g, ErrExpired
 	}
@@ -270,6 +290,9 @@ func (v *Verifier) Verify(s Signed, exp Expect, now time.Time) (Grant, error) {
 // 用途：runtime 包需要验证「下发载荷」而非「租约」，但复用同一对密钥。
 // 签名语义与 Verify 一致：Ed25519 over 原始字节。
 func (v *Verifier) VerifyRaw(payload, signature []byte) error {
+	if v.signingKeysNotAfter > 0 && time.Now().Unix() > v.signingKeysNotAfter {
+		return ErrSigningKeysStale
+	}
 	if len(signature) != ed25519.SignatureSize {
 		return fmt.Errorf("%w: signature length %d", ErrSignatureInvalid, len(signature))
 	}

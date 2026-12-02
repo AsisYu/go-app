@@ -157,6 +157,96 @@ func TestReplayedRevokedSigningManifestRejected(t *testing.T) {
 	}
 }
 
+func TestLeaseVerifierRejectsLeaseAfterSigningManifestExpiry(t *testing.T) {
+	rootPub, rootPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := newReplaySigner(t, "signing-current")
+	now := time.Now()
+	notAfter := now.Add(30 * time.Second).Unix()
+	response := newReplaySigningKeysResponse(t, rootPriv, replayManifest{
+		Version:    1,
+		Generation: 1,
+		IssuedAt:   now.Unix(),
+		NotAfter:   notAfter,
+		Kids: []replayManifestKid{{
+			KID:       signer.SigningKID(),
+			PublicKey: signer.PublicKeyB64(),
+		}},
+	})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/signing/keys", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(response)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	t.Setenv("APP_TRUST_STATE", filepath.Join(t.TempDir(), "manifest.json"))
+
+	verifier, err := fetchLeaseVerifier(context.Background(), ts.URL, rootPub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := signer.Issue(lease.Grant{
+		BuildID:      "build-1",
+		Subject:      lease.SubjectHash("card-1"),
+		DeviceID:     "device-1",
+		ServerID:     "server-a",
+		Session:      "session-1",
+		KeyVersion:   1,
+		EphemeralPub: bytes.Repeat([]byte{0x11}, lease.EphemeralPubLen),
+		Salt:         bytes.Repeat([]byte{0x22}, lease.SaltLen),
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	afterManifestExpiry := time.Unix(notAfter+1, 0)
+	if _, err := verifier.Verify(signed, lease.Expect{
+		BuildID:      "build-1",
+		SubjectHash:  lease.SubjectHash("card-1"),
+		ServerID:     "server-a",
+		DeviceID:     "device-1",
+		Session:      "session-1",
+		KeyVersion:   1,
+		EphemeralPub: bytes.Repeat([]byte{0x11}, lease.EphemeralPubLen),
+	}, afterManifestExpiry); err == nil {
+		t.Fatal("lease must be rejected once the manifest that authorized its key has expired")
+	}
+}
+
+func TestFetchLeaseVerifierRejectsExpiredSigningManifest(t *testing.T) {
+	rootPub, rootPriv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := newReplaySigner(t, "signing-expired")
+	now := time.Now()
+	response := newReplaySigningKeysResponse(t, rootPriv, replayManifest{
+		Version:    1,
+		Generation: 1,
+		IssuedAt:   now.Add(-2 * time.Minute).Unix(),
+		NotAfter:   now.Add(-time.Minute).Unix(),
+		Kids: []replayManifestKid{{
+			KID:       signer.SigningKID(),
+			PublicKey: signer.PublicKeyB64(),
+		}},
+	})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/signing/keys", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(response)
+	})
+	ts := httptest.NewServer(mux)
+	defer ts.Close()
+	t.Setenv("APP_TRUST_STATE", filepath.Join(t.TempDir(), "manifest.json"))
+
+	if _, err := fetchLeaseVerifier(context.Background(), ts.URL, rootPub); err == nil {
+		t.Fatal("expired signing manifest must be rejected before constructing a lease verifier")
+	}
+}
+
 func newReplaySigner(t *testing.T, kid string) *lease.Signer {
 	t.Helper()
 	seed, err := lease.RandomSeed()

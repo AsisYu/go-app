@@ -167,6 +167,16 @@ func (s *ManifestState) Accept(rootPub ed25519.PublicKey, m SigningManifest, now
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("%w: create directory: %v", ErrManifestState, err)
+	}
+	lock, err := acquireManifestStateLock(s.path + ".lock")
+	if err != nil {
+		return nil, fmt.Errorf("%w: lock: %v", ErrManifestState, err)
+	}
+	defer unlockManifestState(lock)
+
 	current, err := s.load()
 	if err != nil {
 		return nil, err
@@ -196,10 +206,18 @@ func (s *ManifestState) load() (uint64, error) {
 }
 
 func (s *ManifestState) save(generation uint64) error {
-	dir := filepath.Dir(s.path)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("%w: create directory: %v", ErrManifestState, err)
+	current, err := s.load()
+	if err != nil {
+		return err
 	}
+	if generation < current {
+		return fmt.Errorf("%w: refusing to write generation %d below persisted %d", ErrManifestRollback, generation, current)
+	}
+	if generation == current {
+		return nil
+	}
+
+	dir := filepath.Dir(s.path)
 	raw, err := json.Marshal(manifestStateFile{Generation: generation})
 	if err != nil {
 		return fmt.Errorf("%w: encode: %v", ErrManifestState, err)

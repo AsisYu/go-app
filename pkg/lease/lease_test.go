@@ -379,6 +379,28 @@ func TestExpiry(t *testing.T) {
 	}
 }
 
+func TestSigningKeySetExpiryEnforcedPerVerify(t *testing.T) {
+	s := newSigner(t)
+	now := time.Unix(1_800_000_000, 0)
+	signed, err := s.Issue(testGrant(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := NewVerifierWithKeysUntil(map[string]ed25519.PublicKey{
+		s.SigningKID(): s.PublicKey(),
+	}, now.Add(time.Minute).Unix())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := v.Verify(signed, testExpect(), now.Add(time.Minute)); err != nil {
+		t.Fatalf("lease inside signing-key validity window: %v", err)
+	}
+	if _, err := v.Verify(signed, testExpect(), now.Add(time.Minute+time.Second)); !errors.Is(err, ErrSigningKeysStale) {
+		t.Fatalf("lease after signing-key expiry = %v, want ErrSigningKeysStale", err)
+	}
+}
+
 func TestNotYetValid(t *testing.T) {
 	s := newSigner(t)
 	v := newVerifier(t, s)
@@ -506,6 +528,9 @@ func TestSignerAndVerifierConstructors(t *testing.T) {
 	}
 	if _, err := NewVerifierWithKeys(map[string]ed25519.PublicKey{"kid": make([]byte, 16)}); err == nil {
 		t.Fatal("short trusted public key must be rejected")
+	}
+	if _, err := NewVerifierWithKeysUntil(map[string]ed25519.PublicKey{"kid": legacySigner.PublicKey()}, 0); !errors.Is(err, ErrMissingField) {
+		t.Fatalf("missing signing-key expiry: got %v", err)
 	}
 }
 

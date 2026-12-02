@@ -231,7 +231,7 @@ func fetchLeaseVerifier(ctx context.Context, base string, pinnedRoot ed25519.Pub
 	if err != nil {
 		return nil, err
 	}
-	return lease.NewVerifierWithKeys(keys)
+	return lease.NewVerifierWithKeysUntil(keys, out.Manifest.NotAfter)
 }
 
 func manifestStatePath(root ed25519.PublicKey) (string, error) {

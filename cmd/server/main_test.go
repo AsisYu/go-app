@@ -169,6 +169,97 @@ func TestSigningKeysServeFreshSignedManifestAndPropagateRevocation(t *testing.T)
 	}
 }
 
+type blockingResponseWriter struct {
+	header  http.Header
+	started chan struct{}
+	release chan struct{}
+	once    sync.Once
+	body    bytes.Buffer
+}
+
+func newBlockingResponseWriter() *blockingResponseWriter {
+	return &blockingResponseWriter{
+		header:  make(http.Header),
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+}
+
+func (w *blockingResponseWriter) Header() http.Header { return w.header }
+
+func (w *blockingResponseWriter) WriteHeader(int) {}
+
+func (w *blockingResponseWriter) Write(p []byte) (int, error) {
+	w.once.Do(func() { close(w.started) })
+	<-w.release
+	return w.body.Write(p)
+}
+
+func TestSigningRevokeSerializesManifestResponses(t *testing.T) {
+	s := newTestServer(t)
+	w := newBlockingResponseWriter()
+	manifestDone := make(chan struct{})
+	go func() {
+		defer close(manifestDone)
+		s.handleSigningKeys(w, httptest.NewRequest(http.MethodGet, "/signing/keys", nil))
+	}()
+
+	select {
+	case <-w.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("manifest handler did not produce a response")
+	}
+
+	revokeDone := make(chan struct{})
+	go func() {
+		defer close(revokeDone)
+		rec := doRequest(t, s, "/signing/revoke", map[string]any{"kid": signingKID}, true)
+		if rec.Code != http.StatusOK {
+			t.Errorf("revoke status = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+		}
+	}()
+
+	revokeReturnedBeforeManifest := false
+	select {
+	case <-revokeDone:
+		revokeReturnedBeforeManifest = true
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(w.release)
+	<-manifestDone
+	<-revokeDone
+
+	var current struct {
+		Manifest trust.SigningManifest `json:"manifest"`
+	}
+	if err := json.Unmarshal(w.body.Bytes(), &current); err != nil {
+		t.Fatal(err)
+	}
+	if revokeReturnedBeforeManifest && manifestContainsKID(current.Manifest, signingKID) {
+		t.Fatalf("manifest completed after Revoke returned but still contains revoked kid %q", signingKID)
+	}
+
+	for i := 0; i < 32; i++ {
+		manifest, keys := fetchSigningManifest(t, s)
+		if manifestContainsKID(manifest, signingKID) {
+			t.Fatalf("new manifest %d still contains revoked kid %q", i, signingKID)
+		}
+		if _, ok := keys[signingKID]; ok {
+			t.Fatalf("new verified manifest %d still trusts revoked kid %q", i, signingKID)
+		}
+	}
+}
+
+func manifestContainsKID(manifest trust.SigningManifest, kid string) bool {
+	for _, manifestKid := range manifest.Kids {
+		if manifestKid.KID == kid {
+			return true
+		}
+	}
+	return false
+}
+
 // trustedSigningKeys verifies the root-signed manifest returned by the demo's
 // /signing/keys endpoint through pkg/trust.
 func trustedSigningKeys(t *testing.T, s *server, pinnedRoot ed25519.PublicKey) map[string]ed25519.PublicKey {
