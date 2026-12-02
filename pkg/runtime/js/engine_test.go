@@ -84,20 +84,19 @@ func TestRegexp2DefaultTimeoutConfigured(t *testing.T) {
 	}
 }
 
-func TestCatastrophicRegexBacktrackingBounded(t *testing.T) {
-	old := regexp2.DefaultMatchTimeout
-	regexp2.DefaultMatchTimeout = 50 * time.Millisecond
-	defer func() { regexp2.DefaultMatchTimeout = old }()
-
+func TestCatastrophicRegexRespectsExecutionTimeout(t *testing.T) {
 	eng := New()
+	eng.Timeout = 20 * time.Millisecond
 	b, _ := newTestBridge()
 	// 前瞻 (?=a) 迫使 goja 落到 regexp2 的回溯后端；(a+)+$ 对「一串 a 加一个
-	// 不匹配字符」是灾难性回溯。有限超时下 Execute 必须在短时间内返回。
+	// 不匹配字符」是灾难性回溯。修复前这段原生回溯不受 Engine.Timeout 约束，
+	// 会跑满完整回溯（数百毫秒）才返回；修复后正则的 MatchTimeout 跟随本次
+	// 执行 deadline，必须在该量级返回。
 	src := `/(?=a)(a+)+$/.exec("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!");`
 	start := time.Now()
 	_ = eng.Execute(context.Background(), []byte(src), b)
-	if elapsed := time.Since(start); elapsed > 2*time.Second {
-		t.Fatalf("catastrophic regex not bounded: %v", elapsed)
+	if elapsed := time.Since(start); elapsed > 150*time.Millisecond {
+		t.Fatalf("catastrophic regex not bounded by per-execution timeout: %v", elapsed)
 	}
 }
 

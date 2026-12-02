@@ -108,11 +108,12 @@ func New(cfg Config) *Loader { return &Loader{cfg: cfg} }
 // Execute 执行一个已经由 envelope/v2 验签并解密出的载荷。
 //
 // 入口先校验 VerifiedPayload 的验签标记，再检查引擎/宿主配置；伪造的
-// VerifiedPayload（任何外部包都能手写 Plaintext/Header）在这里就被拒绝，
-// 不会进入执行引擎。
+// VerifiedPayload 在这里就被拒绝，不会进入执行引擎。
 //
-// 明文仅在本次调用期间存在，返回前尽力擦除。goja 会创建一份
-// string(source) 副本，该副本无法从这里擦除；这是当前引擎的已知限制。
+// 明文与 Header 只能通过 VerifiedPayload 的只读访问器读取，访问器返回的是
+// 副本：调用方拿到的只是快照，改副本不会影响本次真正被执行的内容。明文仅
+// 在本次调用期间存在，返回前尽力擦除（goja 会创建一份 string(source) 副本，
+// 该副本无法从这里擦除；这是当前引擎的已知限制）。
 func (l *Loader) Execute(ctx context.Context, p envelopev2.VerifiedPayload) error {
 	if !p.Authenticated() {
 		return ErrNotAuthenticated
@@ -120,16 +121,18 @@ func (l *Loader) Execute(ctx context.Context, p envelopev2.VerifiedPayload) erro
 	if err := l.validate(); err != nil {
 		return err
 	}
-	defer wipe(p.Plaintext)
+	pt := p.Plaintext()
+	hdr := p.Header()
+	defer wipe(pt)
 
-	switch p.Header.PayloadKind {
+	switch hdr.PayloadKind {
 	case "config", "rules":
 		// 数据类载荷只做解析/校验，绝不进入执行引擎。
-		return parseData(p.Plaintext)
+		return parseData(pt)
 	case "script":
-		return l.executeScript(ctx, p.Plaintext)
+		return l.executeScript(ctx, pt)
 	default:
-		return fmt.Errorf("%w: %q", ErrPayloadKind, p.Header.PayloadKind)
+		return fmt.Errorf("%w: %q", ErrPayloadKind, hdr.PayloadKind)
 	}
 }
 

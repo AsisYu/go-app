@@ -157,16 +157,15 @@ func TestVerifyAndOpenThenExecute(t *testing.T) {
 	}
 }
 
-// TestExecuteRejectsForgedPayload 是 B1 的负向用例：手写 VerifiedPayload
-// （未经过 VerifyAndOpen）在旧实现里能直接执行，修复后必须在入口被拒绝。
+// TestExecuteRejectsForgedPayload 是 B1 的负向用例：未经过 VerifyAndOpen 的
+// VerifiedPayload（零值即未验签）在旧实现里能直接执行，修复后必须在入口被
+// 拒绝。修复后 Plaintext/Header 已未导出，外部包连伪造可执行载荷的字段都
+// 碰不到，这里用零值代表“未验签”载荷。
 func TestExecuteRejectsForgedPayload(t *testing.T) {
 	eng := &fakeEngine{}
 	host := &fakeHost{}
 	l := New(Config{Engine: eng, Host: host})
-	forged := envelopev2.VerifiedPayload{
-		Plaintext: []byte(`hostCall("echo", "x");`),
-		Header:    envelopev2.Context{PayloadKind: "script"},
-	}
+	forged := envelopev2.VerifiedPayload{}
 	if err := l.Execute(context.Background(), forged); !errors.Is(err, ErrNotAuthenticated) {
 		t.Fatalf("forged payload: want ErrNotAuthenticated, got %v", err)
 	}
@@ -175,7 +174,7 @@ func TestExecuteRejectsForgedPayload(t *testing.T) {
 	}
 }
 
-func TestExecuteRunsScriptAndWipesPlaintext(t *testing.T) {
+func TestExecuteRunsScript(t *testing.T) {
 	eng := &fakeEngine{}
 	host := &fakeHost{}
 	l := New(Config{Engine: eng, Host: host})
@@ -190,10 +189,57 @@ func TestExecuteRunsScriptAndWipesPlaintext(t *testing.T) {
 	if !bytes.Equal(eng.source, []byte("hello script")) {
 		t.Fatalf("engine got %q", eng.source)
 	}
-	for _, b := range p.Plaintext {
-		if b != 0 {
-			t.Fatal("plaintext must be wiped after Execute")
-		}
+}
+
+// TestVerifiedPayloadImmutableAfterVerify 覆盖 BLOCKER：验签通过后，通过任何
+// 公开路径（Plaintext()/Header() 访问器返回的副本）改写明文或 Header，都
+// 不能改变本次真正被执行的内容。修复前 Plaintext/Header 是导出字段，改写后
+// 会直接进入引擎；修复后访问器返回副本，改写只影响调用方手里的快照。
+func TestVerifiedPayloadImmutableAfterVerify(t *testing.T) {
+	eng := &fakeEngine{}
+	host := &fakeHost{}
+	l := New(Config{Engine: eng, Host: host})
+
+	original := []byte(`hostCall("echo", "original");`)
+	p := mustVerified(t, "script", original)
+
+	// 改写明文访问器返回的副本。
+	pt := p.Plaintext()
+	if len(pt) < len(original) {
+		t.Fatalf("plaintext copy too short: %d", len(pt))
+	}
+	copy(pt, []byte(`hostCall("echo", "EVIL!!!");`))
+
+	// 改写 Header 访问器返回的副本：把 PayloadKind 降级为 config，并改写
+	// 一个 []byte 字段，模拟“把合法 config 换成 script / 篡改绑定字段”。
+	hdr := p.Header()
+	hdr.PayloadKind = "config"
+	hdr.KeyKID[0] = 0xff
+
+	if err := l.Execute(context.Background(), p); err != nil {
+		t.Fatalf("execute: %v", err)
+	}
+	if !bytes.Equal(eng.source, original) {
+		t.Fatalf("mutated plaintext reached engine: got %q, want %q", eng.source, original)
+	}
+}
+
+// TestVerifiedPayloadAccessorsReturnIsolatedCopies 验证访问器每次都返回全新
+// 副本：改一次返回值不影响后续读取，也不影响 payload 本身。
+func TestVerifiedPayloadAccessorsReturnIsolatedCopies(t *testing.T) {
+	p := mustVerified(t, "script", []byte(`hostCall("echo", "x");`))
+
+	first := p.Plaintext()
+	first[0] = 'X'
+	second := p.Plaintext()
+	if bytes.Equal(first, second) {
+		t.Fatal("Plaintext() must return a fresh copy each call")
+	}
+
+	hdr := p.Header()
+	hdr.PayloadKind = "config"
+	if got := p.Header().PayloadKind; got != "script" {
+		t.Fatalf("Header() must return a fresh copy: got %q, want %q", got, "script")
 	}
 }
 

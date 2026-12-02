@@ -334,8 +334,8 @@ func TestEncryptionTrustAdapterDrivesVerifyAndOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(out.Plaintext) != "hello trust" {
-		t.Fatalf("plaintext = %q", out.Plaintext)
+	if string(out.Plaintext()) != "hello trust" {
+		t.Fatalf("plaintext = %q", out.Plaintext())
 	}
 }
 

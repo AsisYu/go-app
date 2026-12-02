@@ -227,11 +227,11 @@ func TestSealAndOpenRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(got.Plaintext, []byte("hello v2")) {
-		t.Fatalf("plaintext mismatch: %q", got.Plaintext)
+	if !bytes.Equal(got.Plaintext(), []byte("hello v2")) {
+		t.Fatalf("plaintext mismatch: %q", got.Plaintext())
 	}
-	if got.Header.KeyEpoch != c.KeyEpoch || got.Header.Seq != c.Seq || got.Header.ServerID != c.ServerID {
-		t.Fatalf("header mismatch: %+v", got.Header)
+	if hdr := got.Header(); hdr.KeyEpoch != c.KeyEpoch || hdr.Seq != c.Seq || hdr.ServerID != c.ServerID {
+		t.Fatalf("header mismatch: %+v", hdr)
 	}
 }
 
@@ -252,7 +252,7 @@ func TestVerifiedPayloadAuthenticatedFlag(t *testing.T) {
 	}
 
 	// 手写字面量即使把字段填满，verified 仍为 false，只能被 Authenticated 拒绝。
-	forged := VerifiedPayload{Plaintext: []byte("x"), Header: c}
+	forged := VerifiedPayload{plaintext: []byte("x"), header: c}
 	if forged.Authenticated() {
 		t.Fatal("hand-built payload must not report authenticated")
 	}

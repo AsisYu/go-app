@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"sync"
 	"time"
 
 	"github.com/AsisYu/go-app/pkg/runtime"
@@ -25,18 +26,34 @@ const (
 	// stack memory limit.
 	defaultMaxCallStack = 512
 
-	// defaultRegexpTimeout bounds a single regexp2 match. goja compiles
-	// ECMAScript regexes through github.com/dlclark/regexp2, whose
-	// catastrophic backtracking runs in native code and is not interruptible
-	// by vm.Interrupt. regexp2 reads DefaultMatchTimeout when a regex is
-	// compiled, so the engine sets a finite default once at package init.
+	// defaultRegexpTimeout bounds a single regexp2 match when no per-execution
+	// deadline is available.  goja compiles ECMAScript regexes through
+	// github.com/dlclark/regexp2, whose catastrophic backtracking runs in
+	// native code and is not interruptible by vm.Interrupt.  The real bound is
+	// applied per execution in Execute; this value is only a fallback.
 	defaultRegexpTimeout = defaultTimeout
+
+	// regexpClockPeriod tightens regexp2's timeout clock.  Its default is
+	// 100ms, which would turn a 20ms per-execution deadline into a ~200ms
+	// detection.  A 5ms period keeps the deadline in the same order of
+	// magnitude as the requested timeout.
+	regexpClockPeriod = 5 * time.Millisecond
 )
 
+// execMu serializes script executions.  regexp2 reads DefaultMatchTimeout when
+// a regex is compiled (which happens lazily during RunString) and reads it
+// again nowhere else; to give each execution its own regex deadline we have to
+// swap that package-level global around RunString.  Serializing executions
+// makes the swap safe even under concurrent callers.
+var execMu sync.Mutex
+
 func init() {
-	// A zero-value DefaultMatchTimeout means "no limit"; set a finite bound so
-	// a native backtracking hang cannot outlive the engine's own timeout.
+	// regexp2's DefaultMatchTimeout defaults to math.MaxInt64, which suppresses
+	// timeout checking entirely.  Set a finite fallback so a native backtracking
+	// hang cannot outlive the engine's own timeout; the real per-execution bound
+	// is applied inside Execute.
 	regexp2.DefaultMatchTimeout = defaultRegexpTimeout
+	regexp2.SetTimeoutCheckPeriod(regexpClockPeriod)
 }
 
 // Engine 是 goja 引擎实现。
@@ -81,8 +98,9 @@ func (e *Engine) effectiveTimeout() time.Duration {
 //   - 只暴露 hostCall / hostLog / hostNow 三个受控入口
 //   - hostCall 使用窄类型转换，禁止 goja Value.Export() 把任意宿主值带出
 //   - 超时通过 goja.Interrupt 强制中断；ctx 取消同样中断
-//   - 正则回溯跑在 regexp2 原生代码里，vm.Interrupt 无法打断；由 regexp2
-//     的 MatchTimeout 兜底（包级默认值在 init 中设置）
+//   - 正则回溯跑在 regexp2 原生代码里，vm.Interrupt 无法打断；执行期把
+//     本次 deadline 写入 regexp2.DefaultMatchTimeout（execMu 串行化），使每个
+//     正则的 MatchTimeout 都受本次执行上限约束，而不是共享一个包级默认值
 //   - panic 会被 recover 并转换为 ErrEngineFailure，宿主不崩溃
 func (e *Engine) Execute(ctx context.Context, source []byte, host runtime.HostBridge) (err error) {
 	if host == nil {
@@ -185,6 +203,18 @@ func (e *Engine) Execute(ctx context.Context, source []byte, host runtime.HostBr
 		}
 	}()
 	defer close(stop)
+
+	// regexp2 在正则编译期（RunString 内）读取包级 DefaultMatchTimeout，正
+	// 则回溯本身跑在原生代码里、vm.Interrupt 无法打断。串行化执行并在本次
+	// 执行期间把 deadline 设进去，正则超时才能跟随每次执行，而不是共享一个
+	// 全局默认值。defer 保证 panic/提前返回都会恢复并释放锁。
+	execMu.Lock()
+	prevRegexpTimeout := regexp2.DefaultMatchTimeout
+	regexp2.DefaultMatchTimeout = timeout
+	defer func() {
+		regexp2.DefaultMatchTimeout = prevRegexpTimeout
+		execMu.Unlock()
+	}()
 
 	_, runErr := vm.RunString(string(source))
 	if runErr != nil {

@@ -51,12 +51,7 @@ type server struct {
 	// 与 keystore 的活动版本保持同步。
 	activeKey *keystore.EncryptionEntry
 
-	// signingPriv 是租约签名身份的私钥，也用于 envelope/v2 程序载荷签名。
-	signingPriv ed25519.PrivateKey
-
-	// programSealer 使用与租约相同的 Ed25519 身份，以及 activeKey
-	// 的 AES 密钥，签发 envelope/v2 程序载荷。
-	programSealer *envelopev2.Sealer
+	// programNonces 保证 envelope/v2 程序载荷的 nonce 跨请求唯一。
 	programNonces *memNonceStore
 
 	// bindings 模拟服务端业务状态：凭据哈希 -> 已绑定的服务器。
@@ -114,7 +109,6 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	signingPriv := ed25519.NewKeyFromSeed(seed)
 
 	ks := keystore.NewEncryptionStore()
 	now := time.Now()
@@ -140,22 +134,15 @@ func main() {
 	}
 
 	programNonces := newMemNonceStore()
-	programSealer, err := envelopev2.NewSealer(signingPriv, active.Key[:])
-	if err != nil {
-		log.Fatal(err)
-	}
-	programSealer = programSealer.WithNonceStore(programNonces)
 
 	s := &server{
 		activeKey:     active,
-		signingPriv:   signingPriv,
 		signer:        signer,
 		keys:          ks,
 		signing:       signingStore,
 		rootPriv:      rootPriv,
 		rootPub:       rootPub,
 		adminToken:    adminToken,
-		programSealer: programSealer,
 		programNonces: programNonces,
 		sessions:      make(map[string]*sessionState),
 		bindings: map[string]string{
@@ -275,15 +262,8 @@ func (s *server) handleRotate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
-	programSealer, err := envelopev2.NewSealer(s.signingPriv, e.Key[:])
-	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
-		return
-	}
-	programSealer = programSealer.WithNonceStore(s.programNonces)
 	s.mu.Lock()
 	s.activeKey = e
-	s.programSealer = programSealer
 	s.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"rotated_to": e.Epoch})
 }
@@ -583,18 +563,32 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.RLock()
 	active := s.activeKey
-	sealer := s.programSealer
+	nonces := s.programNonces
 	s.mu.RUnlock()
-	if active == nil || sealer == nil {
-		writeJSON(w, 503, map[string]string{"error": "no active program sealer"})
+	if active == nil || nonces == nil {
+		writeJSON(w, 503, map[string]string{"error": "no active program key"})
 		return
 	}
+
+	// envelope/v2 程序载荷用 SigningStore 的 active 签名密钥签发，使签名密钥
+	// 轮换/吊销对下发的信封真实生效；加密密钥用 activeKey 对应的 epoch。
+	signingEntry, err := s.signing.Active()
+	if err != nil {
+		writeJSON(w, 503, map[string]string{"error": "no active signing key"})
+		return
+	}
+	sealer, err := envelopev2.NewSealer(ed25519.PrivateKey(signingEntry.Key), active.Key[:])
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	sealer = sealer.WithNonceStore(nonces)
 
 	now := time.Now()
 	sid := lease.SubjectHash(req.DeviceID + req.Nonce)
 	capsDigest := sha256.Sum256([]byte(strings.Join(req.Caps, "\x00")))
 	ctx := envelopev2.Context{
-		SigningKID:   s.signer.PublicKey(),
+		SigningKID:   []byte(signingEntry.KID),
 		KeyKID:       programKeyID(active.Epoch),
 		KeyEpoch:     active.Epoch,
 		BuildID:      req.BuildID,
