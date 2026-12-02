@@ -9,36 +9,98 @@ COVERAGE_MIN="${COVERAGE_MIN:-80}"
 FUZZ_TIME="${FUZZ_TIME:-5s}"
 RUN_FUZZ="${RUN_FUZZ:-1}"
 
+# Packages whose statement coverage is part of the Envelope v2 gate.  pkg/trust
+# has not merged yet, so it is listed in ALLOW_MISSING_PKGS below; every other
+# entry must be present and measured or the gate fails.
+COVERAGE_PKGS=(
+  ./pkg/envelope/v2
+  ./pkg/keystore
+  ./pkg/replay
+  ./pkg/trust
+)
+
+# Packages whose directory may legitimately be absent from the coverage gate
+# because their milestone has not landed.  A missing package that is NOT in this
+# list fails the gate, so the gate can never silently shrink its coverage
+# surface.  Keep this empty once every COVERAGE_PKGS entry has merged.
+#
+# `${VAR-default}` (no colon) is deliberate: an explicitly empty value means
+# "no package may be missing", which is stricter than the default and must not
+# be collapsed back to the default.
+ALLOW_MISSING_PKGS="${ALLOW_MISSING_PKGS-./pkg/trust}"
+
+declare -A MISSING_REASON=(
+  [./pkg/trust]='T02 keystore/trust milestone has not merged'
+)
+
+# The gate honors exactly the knobs named here.  Any other environment variable
+# that looks like a gate knob (COVERAGE_*/FUZZ_*/SKIP_*/ALLOW_*/GATE_*) is
+# refused, so a mistyped or future knob cannot be silently ignored while the
+# gate runs weaker than intended.
+reject_unknown_gate_env() {
+  local name
+  while IFS= read -r name; do
+    [[ -z "$name" ]] && continue
+    case "$name" in
+      GO|COVERAGE_MIN|FUZZ_TIME|RUN_FUZZ|ALLOW_MISSING_PKGS|CI) continue ;;
+      COVERAGE_*|FUZZ_*|SKIP_*|ALLOW_*|GATE_*)
+        echo "gate: unrecognized gate-control env var '$name'; refusing to run" >&2
+        exit 1
+        ;;
+    esac
+  done < <(env | sed 's/=.*//')
+}
+reject_unknown_gate_env
+
+# CI must not disable the fuzz smoke; that would let the gate report green
+# without exercising the fixed fuzz targets.
+if [[ "${CI:-}" == "true" && "$RUN_FUZZ" == "0" ]]; then
+  echo 'gate: RUN_FUZZ=0 is forbidden in CI (would silently skip fuzz smoke)' >&2
+  exit 1
+fi
+
+# The coverage floor may only be raised, never lowered below 80%.  A lower bar
+# would let untested code pass the gate.
+if [[ "$COVERAGE_MIN" =~ ^[0-9]+$ ]]; then
+  if (( COVERAGE_MIN < 80 )); then
+    echo "gate: COVERAGE_MIN=$COVERAGE_MIN is below the minimum 80%; refusing to lower the bar" >&2
+    exit 1
+  fi
+else
+  echo "gate: COVERAGE_MIN must be a non-negative integer, got '$COVERAGE_MIN'" >&2
+  exit 1
+fi
+
+is_allowed_missing() {
+  local pkg="$1" item
+  for item in $ALLOW_MISSING_PKGS; do
+    [[ "$item" == "$pkg" ]] && return 0
+  done
+  return 1
+}
+
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-# Packages whose statement coverage is part of the Envelope v2 gate.  Later
-# milestones add pkg/trust and pkg/replay; until they land they are reported
-# as missing rather than being silently excluded from the gate.
-COVERAGE_PKGS=(
-  ./pkg/envelope/v2
-  ./pkg/trust
-  ./pkg/keystore
-  ./pkg/replay
-)
-
-printf '[1/6] go vet ./...\n'
+printf '[1/7] go vet ./...\n'
 "$GO" vet ./...
 
-printf '[2/6] go test ./...\n'
+printf '[2/7] go test ./...\n'
 "$GO" test ./...
 
-printf '[3/6] go test -race ./...\n'
+printf '[3/7] go test -race ./...\n'
 "$GO" test -race ./...
 
-printf '[4/6] per-package statement coverage >= %s%%\n' "$COVERAGE_MIN"
-MISSING_COVERAGE_PKGS=()
+printf '[4/7] per-package statement coverage >= %s%%\n' "$COVERAGE_MIN"
 for pkg in "${COVERAGE_PKGS[@]}"; do
   rel="${pkg#./}"
   if [[ ! -d "$ROOT/$rel" ]]; then
-    echo "coverage package $pkg: SKIP (directory not present yet)"
-    MISSING_COVERAGE_PKGS+=("$pkg")
-    continue
+    if is_allowed_missing "$pkg"; then
+      echo "coverage package $pkg: SKIP (allowed missing: ${MISSING_REASON[$pkg]:-not merged yet})"
+      continue
+    fi
+    echo "coverage package $pkg: MISSING and not in ALLOW_MISSING_PKGS; refusing to shrink the gate" >&2
+    exit 1
   fi
   name="$(echo "$rel" | tr '/' '_')"
   profile="$TMP_DIR/${name}.cover"
@@ -55,7 +117,7 @@ for pkg in "${COVERAGE_PKGS[@]}"; do
   fi
 done
 
-printf '[5/6] whole-module statement coverage (report only, P0 threshold not enforced)\n'
+printf '[5/7] whole-module statement coverage (report only, P0 threshold not enforced)\n'
 "$GO" test -coverprofile="$TMP_DIR/whole-module.cover" ./... >/dev/null
 WHOLE_COVERAGE="$("$GO" tool cover -func="$TMP_DIR/whole-module.cover" | awk '/^total:/ {gsub(/%/, "", $3); print $3}')"
 if [[ -z "$WHOLE_COVERAGE" ]]; then
@@ -64,21 +126,34 @@ if [[ -z "$WHOLE_COVERAGE" ]]; then
 fi
 echo "whole-module coverage: ${WHOLE_COVERAGE}% (report baseline; not a P0 pass/fail threshold)"
 
-if [[ ${#MISSING_COVERAGE_PKGS[@]} -gt 0 ]]; then
-  echo "coverage packages not present yet: ${MISSING_COVERAGE_PKGS[*]}"
-fi
-
-printf '[6/6] Envelope v2 fuzz smoke (%s)\n' "$FUZZ_TIME"
-if [[ "$RUN_FUZZ" == "0" ]]; then
-  echo 'fuzz explicitly disabled for this invocation; CI must not set RUN_FUZZ=0'
-  exit 0
-fi
-if [[ ! -d pkg/envelope/v2 ]]; then
-  echo 'pkg/envelope/v2 is missing; T01 and its fuzz targets must land before this gate can pass' >&2
+printf '[6/7] verify fuzz seed corpus is present\n'
+FUZZ_CORPUS="pkg/envelope/v2/testdata/fuzz"
+if [[ ! -d "$FUZZ_CORPUS" ]]; then
+  echo 'gate: fuzz seed corpus directory is missing' >&2
   exit 1
 fi
-for target in FuzzFraming FuzzVerifiedOpen; do
-  "$GO" test ./pkg/envelope/v2 -run='^$' -fuzz="^${target}$" -fuzztime="$FUZZ_TIME"
-done
+corpus_count="$(find "$FUZZ_CORPUS" -type f ! -empty | wc -l | tr -d ' ')"
+if (( corpus_count < 1 )); then
+  echo 'gate: fuzz seed corpus is empty; a fixed malformed input must be committed' >&2
+  exit 1
+fi
+echo "fuzz seed corpus: $corpus_count file(s) under $FUZZ_CORPUS"
 
-echo 'envelope v2 gate passed'
+printf '[7/7] Envelope v2 fuzz smoke (%s)\n' "$FUZZ_TIME"
+if [[ "$RUN_FUZZ" == "0" ]]; then
+  echo 'fuzz SKIPPED (RUN_FUZZ=0): local diagnostics only; CI forbids this'
+else
+  if [[ ! -d pkg/envelope/v2 ]]; then
+    echo 'pkg/envelope/v2 is missing; T01 and its fuzz targets must land before this gate can pass' >&2
+    exit 1
+  fi
+  for target in FuzzFraming FuzzVerifiedOpen; do
+    "$GO" test ./pkg/envelope/v2 -run='^$' -fuzz="^${target}$" -fuzztime="$FUZZ_TIME"
+  done
+fi
+
+if [[ "$RUN_FUZZ" == "0" ]]; then
+  echo 'envelope v2 gate passed (fuzz SKIPPED — do not treat as full green)'
+else
+  echo 'envelope v2 gate passed'
+fi

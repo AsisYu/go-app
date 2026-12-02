@@ -5,6 +5,7 @@
 ## 1. 测试组成
 
 - `pkg/envelope/v2/ac_nt_test.go`：把 AC-01～10、NT-01～10 逐条映射为命名 Go 测试，直接驱动 T01 的 `VerifyAndOpen` / `Seal` / `KeyResolver` / `ReplayStore` 真实接口。
+- `pkg/envelope/v2/nt09_replay_crash_restart_test.go`：外部测试包 `envelopev2_test`，用 `pkg/replay` 的真实持久化 Store 覆盖 NT-09 的崩溃/重启 at-most-once。放外部包是因为 `pkg/replay` 反向 import 了 `pkg/envelope/v2`，放在内部包会形成导入环。
 - `pkg/envelope/v2/envelope_test.go`、`regression_test.go`、`fuzz_test.go`：T01 基线回归、攻击向量与 fuzz 入口。
 - `internal/testutil/envelopev2/oracle.go`：并发安全的执行/副作用探针及决策表运行器。
 - `internal/testutil/envelopev2/vectors.go`：RFC/NIST 密码学原语固定向量；它们不是 Envelope v2 线格式向量。
@@ -47,7 +48,7 @@ envelopev2test.RunDecisionTable(t, probe, []envelopev2test.DecisionCase{
 | NT-06 | `TestNT06_BindingFieldSwapAADMismatch` | 交换多个绑定字段后签名有效但 AEAD 拒绝 |
 | NT-07 | `TestNT07_BoundedParsingAndNonCanonical` | 截断/尾随/超大/magic/version 全部拒绝 |
 | NT-08 | `TestNT08_ConcurrentSameEnvelopeAtMostOnce` | 32 并发打开同一信封恰好成功一次，无数据竞争 |
-| NT-09 | `TestNT09_ReplayReservationRollbackSeam` | ReplayStore 的 Reserve/Rollback 原子语义；完整流水线崩溃恢复仍依赖后续 Runtime 接线 |
+| NT-09 | `TestNT09_DurableCrashRestartAtMostOnce` | 持久化 ReplayStore 提交后 reopen，同一信封重放被 `ErrReplay` 拒绝；at-most-once 跨崩溃/重启 |
 | NT-10 | `TestNT10_RejectedEnvelopeHasNoExecutionSideEffects` | 被拒信封不产生 Resolver/Replay 执行副作用 |
 
 当前 `pkg/envelope/v2` 只负责认证信封，不执行脚本；NT-10 的 Engine/HostBridge 越权断言需要等 Runtime 适配层把执行副作用接到 `internal/testutil/envelopev2` 的 `Probe` 后补充。
@@ -96,6 +97,22 @@ T01 冻结 canonical 编码和最终字段后，还需在 `pkg/envelope/v2/testd
 
 发现的最小 crasher 必须固化为普通回归测试。PR 默认每个目标运行 5 秒，定时任务设置 `FUZZ_TIME=15m`。
 
+### 5.1 种子语料与 crasher 固化
+
+`pkg/envelope/v2/testdata/fuzz` 是固定的畸形输入种子语料，随普通 `go test` 与门禁 fuzz smoke 一起被消费（Go 会先执行种子语料，再进入 fuzz）。已固化的种子：
+
+- `FuzzFraming/seed_truncated_magic`：只有 3 字节 magic 的截断输入 → `ErrTooShort`。
+- `FuzzFraming/seed_bad_magic`：80 字节错误 magic → `ErrBadMagic`。
+- `FuzzFraming/seed_oversized_body_len`：声明 body 长度 64 MiB+1 → `ErrTooLarge`。
+- `FuzzVerifiedOpen/seed_bad_magic`：认证路径上的错误 magic → `ErrBadMagic`。
+
+crasher → 回归的流程：
+
+1. `go test ./pkg/envelope/v2 -run='^$' -fuzz='^FuzzFraming$' -fuzztime=15m` 找到 crasher 后，Go 会把最小复现输入写入 `$GOCACHE/fuzz` 并打印路径。
+2. 把该输入按 `go test fuzz v1` + `[]byte("...")` 的语料格式复制到 `testdata/fuzz/<FuzzName>/`，命名 `crasher_<日期或编号>`。
+3. 同时补一个普通回归测试，直接断言同一输入被拒绝或不 panic，避免只依赖 fuzz 入口。
+4. 门禁 `[6/7]` 校验语料目录非空，`[7/7]` 的 fuzz smoke 与普通 `go test` 都会执行这些种子，确保 crasher 不再回归。
+
 ## 6. 门禁执行命令
 
 本地（Go 工具链不在默认 `PATH` 时）：
@@ -126,7 +143,7 @@ export GO=/home/yu/go-toolchain/go/bin/go
 FUZZ_TIME=15m scripts/envelope_v2_gate.sh
 ```
 
-CI 使用 `.github/workflows/envelope-gate.yml`，在 PR 与 main push 上通过 `actions/setup-go` 安装 Go 1.23 后执行同一脚本。
+CI 使用 `.github/workflows/envelope-gate.yml`，在 PR 与 main push 上执行。CI 把 `actions/checkout` 与 `actions/setup-go` pin 到不可变 commit SHA（非 tag），并且**不执行 PR 分支里的 `scripts/envelope_v2_gate.sh`**：它先 `git show origin/main:scripts/envelope_v2_gate.sh` 取出 main 的门禁脚本再运行，防止 PR 篡改门禁策略制造假绿灯。
 
 ## 7. 当前基线
 
@@ -135,12 +152,15 @@ CI 使用 `.github/workflows/envelope-gate.yml`，在 PR 与 main push 上通过
 | `go vet ./...` | 通过 |
 | `go test ./...` | 通过 |
 | `go test -race ./...` | 通过 |
-| `pkg/envelope/v2` 语句覆盖率 | 88.7% |
+| `pkg/envelope/v2` 语句覆盖率 | 88.1% |
 | `pkg/keystore` 语句覆盖率 | 87.2% |
-| `pkg/trust` | 尚未落地，门禁报告 SKIP |
-| `pkg/replay` | 尚未落地，门禁报告 SKIP |
-| 全仓语句覆盖率 | 35.3%（仅报告，P0 完成前不强制 80%） |
+| `pkg/replay` 语句覆盖率 | 87.1%（T03 已合入 main，实测覆盖） |
+| `pkg/trust` | 尚未落地，默认在 `ALLOW_MISSING_PKGS` 中，门禁报告 SKIP |
+| 全仓语句覆盖率 | 40.4%（仅报告，P0 完成前不强制 80%） |
+| fuzz 种子语料 | `pkg/envelope/v2/testdata/fuzz` 4 个畸形输入，门禁校验非空 |
 | `FuzzFraming` 5s smoke | 通过 |
 | `FuzzVerifiedOpen` 5s smoke | 通过 |
 
-脚本按顺序执行：`go vet ./...`、`go test ./...`、`go test -race ./...`、按包覆盖率门禁、全仓覆盖率报告、两个 fuzz smoke。`RUN_FUZZ=0` 只允许本地诊断，CI 不得设置。
+脚本按顺序执行：`go vet ./...`、`go test ./...`、`go test -race ./...`、按包覆盖率门禁（缺失包不在 `ALLOW_MISSING_PKGS` 即失败）、全仓覆盖率报告、fuzz 种子语料校验、两个 fuzz smoke。
+
+环境变量约束：`COVERAGE_MIN` 不得低于 80%；`CI=true` 时 `RUN_FUZZ=0` 直接失败；未识别的 `COVERAGE_*`/`FUZZ_*`/`SKIP_*`/`ALLOW_*`/`GATE_*` 门禁开关拒绝执行。`RUN_FUZZ=0` 只允许本地诊断，且输出明确标记“fuzz SKIPPED”，不视为完整绿灯。

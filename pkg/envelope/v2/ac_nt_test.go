@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	envelopev2test "github.com/AsisYu/go-app/internal/testutil/envelopev2"
 )
 
 // This file maps the Envelope v2 acceptance criteria (AC-01..AC-10) and
@@ -554,6 +556,12 @@ func (m *syncReplay) Reserve(ctx context.Context, id ReplayIdentity, nonce []byt
 	return ReplayReservation{identity: id, nonce: append([]byte(nil), nonce...), seq: seq, prevSeq: prev, hadPrev: had}, nil
 }
 
+func (m *syncReplay) Commit(ctx context.Context, r ReplayReservation) error {
+	// In-memory test seam: Reserve already made the reservation permanent, so
+	// a successful open is committed the moment it reserves.
+	return nil
+}
+
 func (m *syncReplay) Rollback(ctx context.Context, r ReplayReservation) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -609,7 +617,12 @@ func TestNT08_ConcurrentSameEnvelopeAtMostOnce(t *testing.T) {
 	}
 }
 
-func TestNT09_ReplayReservationRollbackSeam(t *testing.T) {
+// TestReplayReservationRollbackSeam is a unit test of the in-memory
+// ReplayStore seam used by the other AC/NT tests.  It is deliberately NOT the
+// NT-09 acceptance test: the durable crash/restart behaviour that NT-09
+// requires lives in nt09_replay_crash_restart_test.go (external test package,
+// to avoid an import cycle with pkg/replay).
+func TestReplayReservationRollbackSeam(t *testing.T) {
 	rep := newMemReplay()
 	ctx := context.Background()
 	id := ReplayIdentity{KeyKID: []byte("key"), KeyEpoch: 1, SessionID: "session"}
@@ -644,4 +657,141 @@ func TestNT10_RejectedEnvelopeHasNoExecutionSideEffects(t *testing.T) {
 	if len(res.calls) != 0 || rep.calls != 0 {
 		t.Fatalf("rejected envelope had side effects: resolver=%v replay=%d", res.calls, rep.calls)
 	}
+}
+
+// ---- decision-table oracle wiring ----
+
+// ntSealEnvelope seals a fresh valid envelope without a *testing.T so the
+// decision-table closures can report failures through the oracle as errors.
+func ntSealEnvelope() ([]byte, ed25519.PublicKey, [KeyLen]byte, Context, error) {
+	pub, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		return nil, nil, [KeyLen]byte{}, Context{}, err
+	}
+	var ek [KeyLen]byte
+	for i := range ek {
+		ek[i] = byte(i + 1)
+	}
+	s, err := NewSealer(priv, ek[:])
+	if err != nil {
+		return nil, nil, [KeyLen]byte{}, Context{}, err
+	}
+	s = s.WithNonceStore(newMemNonceStore())
+	c := testContext()
+	blob, err := s.Seal(context.Background(), []byte("oracle"), c)
+	if err != nil {
+		return nil, nil, [KeyLen]byte{}, Context{}, err
+	}
+	return blob, pub, ek, c, nil
+}
+
+func ntVerifier(pub ed25519.PublicKey, ek [KeyLen]byte, c Context) *Verifier {
+	res := &memResolver{
+		keys:  map[string][]byte{string(c.KeyKID): ek[:]},
+		state: map[string]KeyState{string(c.KeyKID): KeyActive},
+	}
+	return NewVerifier(TrustBundle{
+		VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub},
+		Resolver:   res,
+		Replay:     newMemReplay(),
+	}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+}
+
+// ntFreshOpen is a fresh valid open that never shares replay state with the
+// negative case, so the positive control cannot fail for an unrelated reason.
+func ntFreshOpen() error {
+	blob, pub, ek, c, err := ntSealEnvelope()
+	if err != nil {
+		return err
+	}
+	_, err = ntVerifier(pub, ek, c).VerifyAndOpen(context.Background(), blob)
+	return err
+}
+
+// TestNT_DecisionTableOracle drives the key negative tests through the shared
+// decision-table runner so each negative case has a live positive control and
+// a panic/side-effect check.  NT-09 lives in the external test package
+// (nt09_replay_crash_restart_test.go) because it needs pkg/replay, which
+// imports this package.
+func TestNT_DecisionTableOracle(t *testing.T) {
+	probe := envelopev2test.NewProbe()
+	envelopev2test.RunDecisionTable(t, probe, []envelopev2test.DecisionCase{
+		{
+			ID: "NT-01/field-tamper", AC: "AC-01/02",
+			Positive: ntFreshOpen,
+			Negative: func() error {
+				blob, pub, ek, c, err := ntSealEnvelope()
+				if err != nil {
+					return err
+				}
+				b := append([]byte(nil), blob...)
+				b[framingPrefixLen] ^= 0x01
+				_, err = ntVerifier(pub, ek, c).VerifyAndOpen(context.Background(), b)
+				return err
+			},
+		},
+		{
+			ID: "NT-02/replay", AC: "AC-05",
+			Positive: ntFreshOpen,
+			Negative: func() error {
+				blob, pub, ek, c, err := ntSealEnvelope()
+				if err != nil {
+					return err
+				}
+				v := ntVerifier(pub, ek, c)
+				if _, err := v.VerifyAndOpen(context.Background(), blob); err != nil {
+					return err
+				}
+				_, err = v.VerifyAndOpen(context.Background(), blob)
+				return err
+			},
+		},
+		{
+			ID: "NT-03/legacy-magic", AC: "AC-08",
+			Positive: ntFreshOpen,
+			Negative: func() error {
+				_, pub, ek, c, err := ntSealEnvelope()
+				if err != nil {
+					return err
+				}
+				legacy := make([]byte, framingPrefixLen+SigLen)
+				copy(legacy[:4], "NJS2")
+				_, err = ntVerifier(pub, ek, c).VerifyAndOpen(context.Background(), legacy)
+				return err
+			},
+		},
+		{
+			ID: "NT-03/revoked", AC: "AC-03",
+			Positive: ntFreshOpen,
+			Negative: func() error {
+				blob, pub, ek, c, err := ntSealEnvelope()
+				if err != nil {
+					return err
+				}
+				res := &memResolver{
+					keys:  map[string][]byte{string(c.KeyKID): ek[:]},
+					state: map[string]KeyState{string(c.KeyKID): KeyRevoked},
+				}
+				v := NewVerifier(TrustBundle{
+					VerifyKeys: map[string]ed25519.PublicKey{string(c.SigningKID): pub},
+					Resolver:   res,
+					Replay:     newMemReplay(),
+				}).WithClock(func() time.Time { return time.Unix(1500, 0) })
+				_, err = v.VerifyAndOpen(context.Background(), blob)
+				return err
+			},
+		},
+		{
+			ID: "NT-07/truncated", AC: "AC-07",
+			Positive: ntFreshOpen,
+			Negative: func() error {
+				blob, pub, ek, c, err := ntSealEnvelope()
+				if err != nil {
+					return err
+				}
+				_, err = ntVerifier(pub, ek, c).VerifyAndOpen(context.Background(), blob[:1])
+				return err
+			},
+		},
+	})
 }

@@ -10,11 +10,25 @@ jobs:
   envelope-gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      # Pin to immutable commit SHAs rather than moving tags so a retag cannot
+      # silently change what CI runs.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.23'
           cache: true
+
+      # The gate script is policy.  A pull request must never be able to weaken
+      # it, so CI always runs the copy from main rather than the copy checked
+      # out from the PR head.
+      - name: Use base branch gate script
+        run: |
+          git show origin/main:scripts/envelope_v2_gate.sh > scripts/envelope_v2_gate.sh
+          chmod +x scripts/envelope_v2_gate.sh
+
       - name: Run Envelope v2 test and coverage gate
         run: scripts/envelope_v2_gate.sh
         env:
