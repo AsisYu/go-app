@@ -52,7 +52,6 @@ func main() {
 			EnableB:   level > 0,
 			VMLevel:   level,
 			VMOpcodes: "nvvm-v1",
-			Strict:    true,
 		},
 	})
 	fmt.Printf("[boot] %s\n", loader.Description())

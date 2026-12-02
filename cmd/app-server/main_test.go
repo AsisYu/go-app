@@ -14,7 +14,6 @@ func TestProgramKeyRequiresAdminToken(t *testing.T) {
 	s := &server{
 		master:     master,
 		adminToken: "test-admin-token",
-		issued:     map[string]issuedProgram{},
 	}
 
 	// 未授权请求必须 401，且响应体绝不包含密钥本体。

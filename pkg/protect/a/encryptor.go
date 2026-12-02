@@ -11,7 +11,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -219,60 +218,6 @@ func (e *Encryptor) Decrypt(master []byte, p protect.Payload) ([]byte, error) {
 	return plain, nil
 }
 
-// DecryptRaw 解密一段原始密文（不经过 protect.Payload 包装）。
-//
-// 用途：runtime 包需要复用同一密文格式，但载荷结构不同。
-// 调用方传入 keyRef 用于校验头部，与 PackWith 写入的值必须一致。
-func (e *Encryptor) DecryptRaw(master, cipherText []byte, keyRef string) ([]byte, error) {
-	if len(master) != keyLen {
-		return nil, fmt.Errorf("a: master must be %d bytes", keyLen)
-	}
-	c := cipherText
-	if len(c) < headerLen+tagLen {
-		return nil, protect.ErrDecrypt
-	}
-	if c[0] != formatVersion {
-		return nil, fmt.Errorf("%w: version %d", protect.ErrDecrypt, c[0])
-	}
-	refLen := int(c[1])
-	off := headerLen
-	if len(c) < off+refLen+saltLen+nonceLen+tagLen {
-		return nil, protect.ErrDecrypt
-	}
-	ref := string(c[off : off+refLen])
-	off += refLen
-	if keyRef != "" && subtle.ConstantTimeCompare([]byte(ref), []byte(keyRef)) != 1 {
-		return nil, fmt.Errorf("%w: keyRef mismatch", protect.ErrDecrypt)
-	}
-	salt := c[off : off+saltLen]
-	off += saltLen
-	gcmNonce := c[off : off+nonceLen]
-	off += nonceLen
-
-	key, err := derive(master, salt, ref)
-	if err != nil {
-		return nil, err
-	}
-	defer wipe(key)
-
-	aead, err := newAEAD(key)
-	if err != nil {
-		return nil, err
-	}
-	head := c[:off]
-	plain, err := aead.Open(nil, gcmNonce, c[off:], head)
-	if err != nil {
-		return nil, protect.ErrDecrypt
-	}
-	if e.padding > 0 {
-		plain, err = unpad(plain)
-		if err != nil {
-			return nil, err
-		}
-	}
-	return plain, nil
-}
-
 func pad(b []byte, block int) []byte {
 	n := block - (len(b) % block)
 	out := make([]byte, len(b)+n)
@@ -310,6 +255,3 @@ func wipe(b []byte) {
 func headerLayout() (version, refLenLen, salt, nonce, tag int) {
 	return 1, 1, saltLen, nonceLen, tagLen
 }
-
-var _ = binary.BigEndian
-var _ = headerLayout

@@ -2,13 +2,11 @@
 //
 // 它不执行真实脚本，只把源码当作「指令序列」解析：
 // 每行若形如 `call <name>` 或 `log <text>`，则调用对应宿主能力。
-//
-// 这样可以在不引入 goja/QuickJS 的情况下验证整条链路：
-// 请求 → 验签 → 解密 → 执行 → 擦除。
 package fake
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/AsisYu/go-app/pkg/runtime"
@@ -24,7 +22,20 @@ func New() *Engine { return &Engine{} }
 func (e *Engine) Name() string { return "fake/line-interpreter" }
 
 // Execute 实现 runtime.Engine。
-func (e *Engine) Execute(ctx context.Context, source []byte, host runtime.HostBridge) error {
+func (e *Engine) Execute(ctx context.Context, source []byte, host runtime.HostBridge) (err error) {
+	if host == nil {
+		return runtime.ErrNoHost
+	}
+	if len(source) > runtime.MaxSourceBytes {
+		return runtime.ErrSourceTooLarge
+	}
+
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%w: panic: %v", runtime.ErrEngineFailure, r)
+		}
+	}()
+
 	for _, line := range strings.Split(string(source), "\n") {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -40,9 +51,9 @@ func (e *Engine) Execute(ctx context.Context, source []byte, host runtime.HostBr
 				host.Log("warn", "call 缺少函数名")
 				continue
 			}
-			args := make([]any, 0, len(fields)-2)
+			args := make([]runtime.Value, 0, len(fields)-2)
 			for _, f := range fields[2:] {
-				args = append(args, f)
+				args = append(args, runtime.String(f))
 			}
 			if _, err := host.Call(fields[1], args); err != nil {
 				return err

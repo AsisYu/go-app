@@ -227,11 +227,34 @@ func TestSealAndOpenRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(got.Plaintext, []byte("hello v2")) {
-		t.Fatalf("plaintext mismatch: %q", got.Plaintext)
+	if !bytes.Equal(got.Plaintext(), []byte("hello v2")) {
+		t.Fatalf("plaintext mismatch: %q", got.Plaintext())
 	}
-	if got.Header.KeyEpoch != c.KeyEpoch || got.Header.Seq != c.Seq || got.Header.ServerID != c.ServerID {
-		t.Fatalf("header mismatch: %+v", got.Header)
+	if hdr := got.Header(); hdr.KeyEpoch != c.KeyEpoch || hdr.Seq != c.Seq || hdr.ServerID != c.ServerID {
+		t.Fatalf("header mismatch: %+v", hdr)
+	}
+}
+
+func TestVerifiedPayloadAuthenticatedFlag(t *testing.T) {
+	s, _, pub, ek := mustSealer(t)
+	c := testContext()
+	blob, err := s.Seal(context.Background(), []byte("hello v2"), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := verifierFor(t, pub, ek, c)
+	got, err := v.VerifyAndOpen(context.Background(), blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Authenticated() {
+		t.Fatal("VerifyAndOpen payload must report authenticated")
+	}
+
+	// 手写字面量即使把字段填满，verified 仍为 false，只能被 Authenticated 拒绝。
+	forged := VerifiedPayload{plaintext: []byte("x"), header: c}
+	if forged.Authenticated() {
+		t.Fatal("hand-built payload must not report authenticated")
 	}
 }
 

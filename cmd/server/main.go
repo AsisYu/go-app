@@ -5,9 +5,10 @@
 package main
 
 import (
-	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
@@ -20,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	protoa "github.com/AsisYu/go-app/pkg/protect/a"
+	envelopev2 "github.com/AsisYu/go-app/pkg/envelope/v2"
 
 	"github.com/AsisYu/go-app/pkg/envelope"
 	"github.com/AsisYu/go-app/pkg/keystore"
@@ -49,6 +50,9 @@ type server struct {
 	// activeKey 是当前用于加密下发内容的密钥。
 	// 与 keystore 的活动版本保持同步。
 	activeKey *keystore.EncryptionEntry
+
+	// programNonces 保证 envelope/v2 程序载荷的 nonce 跨请求唯一。
+	programNonces *memNonceStore
 
 	// bindings 模拟服务端业务状态：凭据哈希 -> 已绑定的服务器。
 	// 真实系统里这是数据库查询，这里用内存表 + 预置数据演示。
@@ -129,15 +133,18 @@ func main() {
 		log.Fatal(err)
 	}
 
+	programNonces := newMemNonceStore()
+
 	s := &server{
-		activeKey:  active,
-		signer:     signer,
-		keys:       ks,
-		signing:    signingStore,
-		rootPriv:   rootPriv,
-		rootPub:    rootPub,
-		adminToken: adminToken,
-		sessions:   make(map[string]*sessionState),
+		activeKey:     active,
+		signer:        signer,
+		keys:          ks,
+		signing:       signingStore,
+		rootPriv:      rootPriv,
+		rootPub:       rootPub,
+		adminToken:    adminToken,
+		programNonces: programNonces,
+		sessions:      make(map[string]*sessionState),
 		bindings: map[string]string{
 			// demo 凭据 -> 已绑定到 server-a。请求别的服务器必须被拒绝。
 			lease.SubjectHash("demo-card-key"): "server-a",
@@ -498,21 +505,6 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 //   /program/key：下发对应的解密密钥
 // ────────────────────────────────────────────────────────────────
 
-// programStore 保存本次会话应下发的密文（真实实现应存数据库）。
-// KeyKID/KeyEpoch 把密文绑定到它加密时使用的那个 epoch，轮换之后仍能按
-// 信封声明的 epoch 取到正确的解密密钥，而不是误取当前 active epoch。
-type programStore struct {
-	Cipher     []byte
-	KeyRef     string
-	KeyKID     string
-	KeyEpoch   uint64
-	SigningKID string
-	Source     string // 明文字节数，仅用于日志
-	IssuedAt   int64
-}
-
-var storedPrograms sync.Map // sessionID -> *programStore
-
 // programSource 是下发的「业务逻辑」。真实场景是从库里按用户/版本挑一份。
 const programSource = `// 由服务端下发的业务逻辑。磁盘上的加载器里没有任何这段代码。
 hostLog("info", "业务逻辑开始");
@@ -548,10 +540,11 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		DeviceID string   `json:"device_id"`
-		BuildID  string   `json:"build_id"`
-		Nonce    string   `json:"nonce"`
-		Caps     []string `json:"caps"`
+		DeviceID   string   `json:"device_id"`
+		BuildID    string   `json:"build_id"`
+		Nonce      string   `json:"nonce"`
+		Caps       []string `json:"caps"`
+		ScriptName string   `json:"script_name"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
 		writeJSON(w, 400, map[string]string{"error": "bad request"})
@@ -561,8 +554,94 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "missing fields"})
 		return
 	}
+	if req.BuildID == "" {
+		req.BuildID = "local"
+	}
+	if req.ScriptName == "" {
+		req.ScriptName = "chat"
+	}
 
-	// 取当前活动的密钥（密文用它能解开）
+	s.mu.RLock()
+	active := s.activeKey
+	nonces := s.programNonces
+	s.mu.RUnlock()
+	if active == nil || nonces == nil {
+		writeJSON(w, 503, map[string]string{"error": "no active program key"})
+		return
+	}
+
+	// envelope/v2 程序载荷用 SigningStore 的 active 签名密钥签发，使签名密钥
+	// 轮换/吊销对下发的信封真实生效；加密密钥用 activeKey 对应的 epoch。
+	signingEntry, err := s.signing.Active()
+	if err != nil {
+		writeJSON(w, 503, map[string]string{"error": "no active signing key"})
+		return
+	}
+	sealer, err := envelopev2.NewSealer(ed25519.PrivateKey(signingEntry.Key), active.Key[:])
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+	sealer = sealer.WithNonceStore(nonces)
+
+	now := time.Now()
+	sid := lease.SubjectHash(req.DeviceID + req.Nonce)
+	capsDigest := sha256.Sum256([]byte(strings.Join(req.Caps, "\x00")))
+	ctx := envelopev2.Context{
+		SigningKID:   []byte(signingEntry.KID),
+		KeyKID:       programKeyID(active.Epoch),
+		KeyEpoch:     active.Epoch,
+		BuildID:      req.BuildID,
+		ServerID:     "server-a",
+		ComponentID:  "program",
+		ArtifactID:   req.ScriptName,
+		SessionID:    sid,
+		DeviceIDHash: []byte(lease.SubjectHash(req.DeviceID)),
+		IssuedAt:     uint64(now.Unix()),
+		NotAfter:     uint64(now.Add(10 * time.Minute).Unix()),
+		Seq:          1,
+		PayloadKind:  "script",
+		EngineID:     "goja/es",
+		VMOpcodes:    1,
+		CapsDigest:   capsDigest[:],
+	}
+
+	blob, err := sealer.Seal(r.Context(), []byte(programSource), ctx)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": err.Error()})
+		return
+	}
+
+	log.Printf("下发程序 %s: 明文 %d 字节 -> envelope %d 字节, key_kid=%s",
+		sid[:12], len(programSource), len(blob), string(ctx.KeyKID))
+
+	writeJSON(w, 200, map[string]any{
+		"envelope": base64.RawURLEncoding.EncodeToString(blob),
+	})
+}
+
+func (s *server) handleProgramKey(w http.ResponseWriter, r *http.Request) {
+	// 该端点会返回 AES 解密密钥本体，必须鉴权：未授权一律 401。
+	if !s.requireAdmin(w, r) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var req struct {
+		KeyKID   string `json:"key_kid"`
+		KeyEpoch uint64 `json:"key_epoch"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeJSON(w, 400, map[string]string{"error": "bad request"})
+		return
+	}
+	if req.KeyKID == "" {
+		writeJSON(w, 400, map[string]string{"error": "missing key_kid"})
+		return
+	}
+
 	s.mu.RLock()
 	active := s.activeKey
 	s.mu.RUnlock()
@@ -570,91 +649,39 @@ func (s *server) handleProgram(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 503, map[string]string{"error": "no active key"})
 		return
 	}
-
-	// 每次下发都用新的 salt/nonce，同一脚本两次下发密文不同
-	enc := protoa.New()
-	p, err := enc.PackWith(active.Key[:], []byte(programSource), "program/main", nil)
-	if err != nil {
-		writeJSON(w, 500, map[string]string{"error": err.Error()})
+	if req.KeyKID != string(programKeyID(active.Epoch)) || req.KeyEpoch != active.Epoch {
+		writeJSON(w, 404, map[string]string{"error": "unknown key"})
 		return
 	}
-
-	// 签名：Ed25519 over 原始密文字节（先签名后分发）。用 SigningStore 的
-	// active 签名密钥，使签名密钥轮换/吊销对下发的信封真实生效。
-	signingEntry, err := s.signing.Active()
-	if err != nil {
-		writeJSON(w, 503, map[string]string{"error": "no active signing key"})
-		return
-	}
-	sig := ed25519.Sign(ed25519.PrivateKey(signingEntry.Key), p.Cipher)
-
-	sid := lease.SubjectHash(req.DeviceID + req.Nonce)
-	storedPrograms.Store(sid, &programStore{
-		Cipher:     p.Cipher,
-		KeyRef:     p.KeyRef,
-		KeyKID:     active.KID,
-		KeyEpoch:   active.Epoch,
-		SigningKID: signingEntry.KID,
-		Source:     fmt.Sprint(len(programSource)),
-		IssuedAt:   time.Now().Unix(),
-	})
-
-	log.Printf("下发程序 %s: 明文 %s 字节 → 密文 %d 字节, keyRef=%s, epoch=%d, signingKid=%s",
-		sid[:12], fmt.Sprint(len(programSource)), len(p.Cipher), p.KeyRef, active.Epoch, signingEntry.KID)
 
 	writeJSON(w, 200, map[string]any{
-		"payload":     base64.RawURLEncoding.EncodeToString(p.Cipher),
-		"signature":   base64.RawURLEncoding.EncodeToString(sig),
-		"key_ref":     p.KeyRef,
-		"key_kid":     active.KID,
-		"key_epoch":   active.Epoch,
-		"signing_kid": signingEntry.KID,
-		"not_after":   time.Now().Add(10 * time.Minute).Unix(),
-		"session_id":  sid,
+		"key":   base64.RawURLEncoding.EncodeToString(active.Key[:]),
+		"state": "active",
 	})
 }
 
-func (s *server) handleProgramKey(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSON(w, 405, map[string]string{"error": "method not allowed"})
-		return
-	}
-	var req struct {
-		KeyRef   string `json:"key_ref"`
-		Payload  string `json:"payload"`
-		DeviceID string `json:"device_id"`
-		BuildID  string `json:"build_id"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
-		writeJSON(w, 400, map[string]string{"error": "bad request"})
-		return
-	}
+func programKeyID(epoch uint64) []byte {
+	return []byte(fmt.Sprintf("program-v%d", epoch))
+}
 
-	// 校验 KeyRef 与请求体摘要是否匹配某个已下发程序，
-	// 防止用别人的载荷来换取密钥。
-	want, _ := base64.RawURLEncoding.DecodeString(req.Payload)
-	var matched *programStore
-	storedPrograms.Range(func(k, v any) bool {
-		ps := v.(*programStore)
-		if ps.KeyRef == req.KeyRef && bytes.Equal(ps.Cipher, want) {
-			matched = ps
-			return false
-		}
-		return true
-	})
-	if matched == nil {
-		writeJSON(w, 403, map[string]string{"error": "payload not issued by this server"})
-		return
-	}
+// memNonceStore 是 envelope/v2 的进程内 nonce 唯一性实现。生产环境应换
+// 成跨实例持久化存储（T03）。
+type memNonceStore struct {
+	mu   sync.Mutex
+	seen map[string]bool
+}
 
-	// 本 demo 不提供解密投递：这里只回显密文当年加密所用的 key_kid/key_epoch
-	// 标识，绝不下发密钥本体。客户端如需解密，必须由运维通过鉴权后的管理
-	// 通道按该 epoch 从 EncryptionStore 单独取钥；本 demo 未暴露该通道。
-	// 这样即使轮换之后，这里返回的仍然是密文当年所用的 epoch，而不是当前
-	// active epoch。
-	writeJSON(w, 200, map[string]any{
-		"key_kid":   matched.KeyKID,
-		"key_epoch": matched.KeyEpoch,
-		"not_after": time.Now().Add(10 * time.Minute).Unix(),
-	})
+func newMemNonceStore() *memNonceStore {
+	return &memNonceStore{seen: make(map[string]bool)}
+}
+
+func (m *memNonceStore) Reserve(_ context.Context, id envelopev2.ReplayIdentity, nonce []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := string(id.KeyKID) + "/" + fmt.Sprint(id.KeyEpoch) + "/" + id.SessionID + "/" + string(nonce)
+	if m.seen[key] {
+		return envelopev2.ErrNonce
+	}
+	m.seen[key] = true
+	return nil
 }
